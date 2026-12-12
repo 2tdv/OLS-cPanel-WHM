@@ -9,7 +9,7 @@ Key facts:
 - It does not install or license cPanel; it works on a server that already runs a licensed cPanel & WHM.
 - Features: LiteSpeed page cache (LSCache), HTTP/3, OPcache on every PHP version, a per-account object cache (Valkey, Redis compatible) connected to WordPress with LiteSpeed Cache automatically, signed releases. It works with cPanel's ModSecurity and OWASP Core Rule Set (applied automatically from cPanel's own settings). It does not install the LiteSpeed Cache plugin; the site owner installs it.
 - The switch is planned and approved by the administrator, every site is checked afterwards, and any failed check returns the server to Apache automatically. Sites whose .htaccess or PHP handler OpenLiteSpeed cannot reproduce stay on Apache, which runs in standby behind OpenLiteSpeed on closed ports (the default "hybrid" profile).
-- Changes to .htaccess apply without a restart, within about a minute, through a graceful reload that keeps connections open.
+- Changes to .htaccess apply without a restart, within about ten seconds (release 0.2.15), through a graceful reload that keeps connections open.
 - Project test (one server, 2 CPU cores, 7.5 GB RAM, 25 sites, about 350,000 page views a day; a day of cPanel's Apache against a day of OLS-cPanel-WHM): typical page response 105 ms vs 16 ms, server CPU in use 52.1% vs 18.1%, failed connections 2,336 vs 0 per day. These are the project's own measurements; results depend on the sites. Details and limits are on the test results page.
 - Install: one command as root, taken from the release notes of the release. Remove: one command, described on the Going back to Apache page, returns the server to Apache and removes the product.
 
