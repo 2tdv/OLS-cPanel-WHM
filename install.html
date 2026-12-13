@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/install.html#article", "headline": "Install OpenLiteSpeed on cPanel & WHM", "description": "How to install OLS-cPanel-WHM on an AlmaLinux 9 cPanel & WHM server with one verified command, what each stage does, and how the switch from Apache is approved.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/install.html", "dateModified": "2026-11-15", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Install OpenLiteSpeed on cPanel & WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/install.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/install.html#article", "headline": "Install OpenLiteSpeed on cPanel & WHM", "description": "How to install OLS-cPanel-WHM on an AlmaLinux 9 cPanel & WHM server with one verified command, what each stage does, and how the switch from Apache is approved.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/install.html", "dateModified": "2026-12-13", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Install OpenLiteSpeed on cPanel & WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/install.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -37,7 +37,8 @@
 <main id="content"><div class="narrow">
 
 <h1>Install OpenLiteSpeed on cPanel &amp; WHM</h1>
-<p class="lead">One command, run as root. The installer checks everything before it changes anything, prepares the server while Apache keeps serving, and asks for your approval before the switch.</p>
+<p class="lead">To replace Apache with OpenLiteSpeed on cPanel &amp; WHM, run one command as root. The installer checks everything before it changes anything, prepares the server while Apache keeps serving, and asks for your approval before the switch.</p>
+<p>After the switch you get <a href="lscache-cpanel.html">LSCache page caching without LiteSpeed Enterprise</a>, <a href="http3-cpanel.html">HTTP/3 on cPanel</a> and a Redis/Valkey <a href="object-cache.html">object cache for WordPress sites that use LiteSpeed Cache</a>.</p>
 
 <h2>Before you start</h2>
 <ul>
@@ -125,6 +126,9 @@ Done: OpenLiteSpeed is serving your sites. Apache stays in standby for any site 
 <li>After stage 5: Apache is still serving. Leave the preparation in place, or remove it (see <a href="uninstall.html">Going back</a>).</li>
 <li>At the approval: decline. Apache keeps serving and nothing is switched.</li>
 </ul>
+
+<h2>If dnf stops during package installation</h2>
+<p>Package installation is stage 4. <code>dnf</code> either completes or rolls back its own transaction, and running the same command again after an interruption is safe: it installs the same packages again or finds them already installed. The packages only place files. Installing them does not start or enable any service, create accounts, register plugins or hooks, or open ports, so Apache keeps serving. If an older build is installed, the packages are upgraded; a newer installed build is never downgraded. A failed package installation ends with exit status 70 (see below).</p>
 
 <h2>Exit status</h2>
 <div class="table-scroll"><table><thead><tr><th>Code</th><th>Meaning</th></tr></thead><tbody>
