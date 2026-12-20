@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html#article", "headline": "Update OpenLiteSpeed on cPanel: Signed Releases", "description": "Update OLS-cPanel-WHM (OpenLiteSpeed for cPanel) from WHM or with ols-cpanel update install, and check the release key fingerprint.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html", "dateModified": "2026-11-22", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Update OpenLiteSpeed on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html#article", "headline": "Update OpenLiteSpeed on cPanel: Signed Releases", "description": "Update OLS-cPanel-WHM (OpenLiteSpeed for cPanel) from WHM or with ols-cpanel update install, and check the release key fingerprint.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html", "dateModified": "2026-12-20", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Update OpenLiteSpeed on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/updates.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -37,7 +37,8 @@
 <main id="content"><div class="narrow">
 
 <h1>Update OpenLiteSpeed on cPanel from WHM or the command line</h1>
-<p class="lead">In WHM open <strong>Plugins &rarr; OLS-cPanel &rarr; Updates</strong>, click <strong>Update now</strong> and confirm. Or run <code>/usr/local/ols-cpanel/bin/ols-cpanel update install --latest</code> as root. The update started from WHM checks the installer's signature against the project's release key before it changes anything, and your sites keep being served.</p>
+<p class="lead">To update OLS-cPanel-WHM, the free OpenLiteSpeed plugin for cPanel &amp; WHM, open in WHM <strong>Plugins &rarr; OLS-cPanel &rarr; Updates</strong>, click <strong>Update now</strong> and confirm. Or run <code>/usr/local/ols-cpanel/bin/ols-cpanel update install --latest</code> as root. The update started from WHM checks the installer's signature against the project's release key before it changes anything, and your sites keep being served.</p>
+<p>This page is about updating OLS-cPanel-WHM itself and the packages it installs. cPanel's own updates are described in the <a href="https://docs.cpanel.net/release-notes/release-notes/">cPanel release notes</a>, and changes in upstream OpenLiteSpeed in the <a href="https://openlitespeed.org/release-log/">OpenLiteSpeed release log</a>.</p>
 
 <h2>Check now and Update now in WHM</h2>
 <p>Open <strong>WHM &rarr; Plugins &rarr; OLS-cPanel &rarr; Updates</strong> (see the <a href="whm.html">WHM plugin</a> page for the other views). The page checks the project's GitHub releases (at most every 15 minutes) and shows <strong>Version X is available</strong> when a newer release exists. <strong>Check now</strong> asks again at once. <strong>Update now</strong> installs the new release after you confirm.</p>
@@ -83,6 +84,7 @@
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/issues">Issues</a></li>
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/security/policy">Security policy</a></li>
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/LICENSE">GPLv3 license</a></li>
+<li><a href="llms.txt">llms.txt</a></li>
 </ul>
 <p>OLS-cPanel-WHM is free software under the GNU General Public License v3, maintained by 2T Development. OpenLiteSpeed is GPLv3 as well. Screenshots show the interface with example data.</p>
 <p class="notice">cPanel and WHM are registered trademarks of cPanel, L.L.C. OpenLiteSpeed and LiteSpeed are trademarks of LiteSpeed Technologies Inc. This project is independent and not affiliated with or endorsed by them.</p>
