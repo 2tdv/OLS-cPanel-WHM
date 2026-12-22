@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html#article", "headline": "HTTP/3 on cPanel with OpenLiteSpeed: Setup and Firewall", "description": "How HTTP/3 (QUIC) works on cPanel & WHM with OpenLiteSpeed: UDP port 443, the csf and firewalld changes, how to check it and how to turn it off.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html", "datePublished": "2026-11-18", "dateModified": "2026-11-18", "image": "https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "HTTP/3 on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html#article", "headline": "HTTP/3 on cPanel with OpenLiteSpeed: Setup and Firewall", "description": "How HTTP/3 (QUIC) works on cPanel & WHM with OpenLiteSpeed: UDP port 443, the csf and firewalld changes, how to check it and how to turn it off.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html", "datePublished": "2026-11-18", "dateModified": "2026-12-22", "image": "https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "HTTP/3 on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/http3-cpanel.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -86,10 +86,11 @@
 <ul>
 <li><a href="install.html">Install OLS-cPanel-WHM</a>, with the switch plan and its HTTP/3 line.</li>
 <li><a href="results.html">OpenLiteSpeed vs Apache test results</a> (25 sites, nine days).</li>
+<li><a href="lscache-cpanel.html">LSCache on cPanel without LiteSpeed Enterprise</a>, the page cache built into OpenLiteSpeed.</li>
 <li><a href="uninstall.html">Going back to Apache</a>, which also undoes the firewall change.</li>
 <li><a href="faq.html#http3-cpanel">FAQ: Does OLS-cPanel-WHM enable HTTP/3 on cPanel?</a></li>
 </ul>
-<p>Source: the project's product interface documentation, section HTTP/3 (<a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/docs/product-interfaces.md">docs/product-interfaces.md</a>). Maintained by 2T Development. Last updated 18 November 2026.</p>
+<p>Source: the project's product interface documentation, section HTTP/3 (<a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/docs/product-interfaces.md">docs/product-interfaces.md</a>). Maintained by 2T Development. Last updated 22 December 2026.</p>
 </div></main>
 <footer class="site-footer"><div class="wrap">
 <ul>
@@ -98,6 +99,7 @@
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/issues">Issues</a></li>
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/security/policy">Security policy</a></li>
 <li><a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/LICENSE">GPLv3 license</a></li>
+<li><a href="llms.txt">llms.txt</a></li>
 </ul>
 <p>OLS-cPanel-WHM is free software under the GNU General Public License v3, maintained by 2T Development. OpenLiteSpeed is GPLv3 as well. Screenshots show the interface with example data.</p>
 <p class="notice">cPanel and WHM are registered trademarks of cPanel, L.L.C. OpenLiteSpeed and LiteSpeed are trademarks of LiteSpeed Technologies Inc. This project is independent and not affiliated with or endorsed by them.</p>
