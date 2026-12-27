@@ -43,6 +43,16 @@ final class CpanelSurface
     ];
 
     /**
+     * True when every name of the vhost is a technical domain (a vhost with any other name is not marked).
+     * @param list<string> $names
+     */
+    public static function isTechnical(array $names): bool
+    {
+        $pattern = '/' . self::TECHNICAL_HOST . '/Di';
+        return $names !== [] && count(array_filter($names, static fn(string $n): bool => preg_match($pattern, $n) === 1)) === count($names);
+    }
+
+    /**
      * Apache's catch-all proxy-subdomains vhosts take any name starting with a service label that no
      * tenant claims (whm.<domain>, cpanel.<unknown>); OLS exact names win over these wildcards.
      */
@@ -68,6 +78,18 @@ final class CpanelSurface
     public const EXEMPT = "  accessControl  {\n    allow                 ALL\n  }\n  satisfy                 any\n";
     /** Alias contexts never inherit the tenant's translated "/" rewrite rules (RV-19). */
     public const NO_TENANT_REWRITE = "  rewrite  {\n    enable                0\n  }\n";
+
+    /** cPanel's technical domains (its temporary names): the host test of its vhost template (RV-44). */
+    public const TECHNICAL_HOST = '^(?:(?:.*\.)?cpanel\.site)$';
+    public const TECHNICAL_HEADER = 'Header set X-Robots-Tag "noindex, nofollow"';
+    /** The banner page and its assets, which the template never answers with the 428 (Apache's exclusion, verbatim). */
+    public const TECHNICAL_BANNER = '/(?:cptechdomain\.shtml|img-sys/server_misconfigured\.png|img-sys/powered_by_cpanel\.svg)$';
+    /** Browsers only, so APIs and CLI tools are not broken (the template's user agent test, verbatim). */
+    public const TECHNICAL_BROWSERS = '(Firefox|Seamonkey|Chrome|Chromium|Safari|OPR|Opera|Edge)';
+    /** The template's `Alias /cpanel-errors /var/www/html` and its ErrorDocument page (an SSI page: OLS runs .shtml). */
+    public const TECHNICAL_ALIAS = '/cpanel-errors/';
+    public const TECHNICAL_DIR = '/var/www/html/';
+    public const TECHNICAL_PAGE = '/cpanel-errors/cptechdomain.shtml';
 
     public const DOMLOGS = '/etc/apache2/logs/domlogs';
     public const LOG_DIR = '/run/ols-cpanel/logs';
@@ -149,9 +171,19 @@ final class CpanelSurface
      * login guard rule is added (tenant vhosts, which declare guardMap()).
      * @param list<string> $domains
      */
-    public function rewriteRules(array $domains, bool $activeSync = true, bool $sslRedirect = false, ?string $guard = null): string
+    public function rewriteRules(array $domains, bool $activeSync = true, bool $sslRedirect = false, ?string $guard = null,
+                                 bool $technical = false): string
     {
         $lines = ['RewriteCond %{REQUEST_URI} ' . self::DCV, 'RewriteRule ^ - [L]'];
+        if ($technical) {
+            // RV-44: the template's 428 for browsers without the cpanel_tech_domain cookie. OLS answers the status itself
+            // (R=428, no target) and shows the page named by the vhost's errorPage 428 (see contexts()).
+            array_push($lines, 'RewriteCond %{REQUEST_URI} !' . self::TECHNICAL_BANNER . ' [NC]',
+                'RewriteCond %{HTTP_HOST} ' . self::TECHNICAL_HOST . ' [NC]',
+                'RewriteCond %{HTTP_COOKIE} !cpanel_tech_domain [NC]',
+                'RewriteCond %{HTTP_USER_AGENT} ' . self::TECHNICAL_BROWSERS . ' [NC]',
+                'RewriteRule ^ - [L,R=428]');
+        }
         if ($sslRedirect) {
             // cPanel's Force HTTPS Redirect, as its Apache template writes it right after the DCV exemption: plain HTTP
             // (unless a proxy in front says https) gets 301 to the same host and path; the query string is kept.
@@ -209,7 +241,7 @@ final class CpanelSurface
      * @param list<string> $missing
      * @param list<string> $unsetHeaders
      */
-    public function contexts(array $missing = [], array $unsetHeaders = []): string
+    public function contexts(array $missing = [], array $unsetHeaders = [], bool $technical = false): string
     {
         $unset = implode('', array_map(static fn(string $name): string => "Header unset $name\n", $unsetHeaders));
         $out = 'context exp:' . self::DCV . " {\n  allowBrowse             1\n" . self::EXEMPT . "}\n"
@@ -234,6 +266,14 @@ final class CpanelSurface
                 . "  allowBrowse             1\n$setuid" . self::EXEMPT . self::NO_TENANT_REWRITE . "$headers}\n";
         }
         $headers = $unset !== '' ? "  extraHeaders            <<<END_extraHeaders\n{$unset}END_extraHeaders\n" : '';
+        if ($technical) {
+            // RV-44: the template's Alias and ErrorDocument 428. The page keeps the 428 status and OLS renders its SSI
+            // (host, URI, port). Every response of the domain, this one included, is marked noindex.
+            $out .= "errorPage 428 {\n  url                     " . self::TECHNICAL_PAGE . "\n}\n"
+                . 'context ' . self::TECHNICAL_ALIAS . " {\n  location                " . self::TECHNICAL_DIR . "\n  allowBrowse             1\n"
+                . self::EXEMPT . self::NO_TENANT_REWRITE . "  extraHeaders            <<<END_extraHeaders\n$unset" . self::TECHNICAL_HEADER
+                . "\nEND_extraHeaders\n}\n";
+        }
         return $out . "context /cpanelwebcall/ {\n  type                    proxy\n  handler                 cpsrvd2082\n"
             . "  addDefaultCharset       off\n" . self::EXEMPT . self::NO_TENANT_REWRITE . "$headers}\n";
     }
@@ -398,7 +438,10 @@ final class CpanelSurface
 
     /**
      * Server-level proxy backends, one pair per hybrid vhost: a TLS backend connection carries the SNI of
-     * the vhost that opened it, so pools are never shared between vhosts (review RV-27).
+     * the vhost that opened it, so pools are never shared between vhosts (review RV-27). No connection is kept for a
+     * second request (persistConn 0): one vhost has several names, and Apache answers 421 when a kept TLS connection
+     * opened for one of them carries a request for another (RV-77); a kept connection Apache has just closed after its
+     * KeepAliveTimeout also stalled requests for 20 s (RV-74).
      * @param list<array{0:string,1:string}> $vhosts (vhost name, IPv4 address)
      * @param array{0:int,1:int} $ports
      */
@@ -410,7 +453,7 @@ final class CpanelSurface
             foreach ([[false, $ports[0]], [true, $ports[1]]] as [$tls, $port]) {
                 $out .= 'extProcessor ' . $this->apacheBackendName($name, $tls) . " {\n    type                 proxy\n"
                     . '    address              ' . ($tls ? 'https://' : '') . self::ipv4($ip) . ":$port\n    maxConns             100\n"
-                    . "    initTimeout          60\n    retryTimeout         0\n    respBuffer           0\n}\n";
+                    . "    initTimeout          60\n    retryTimeout         0\n    persistConn          0\n    respBuffer           0\n}\n";
             }
         }
         return $out;

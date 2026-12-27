@@ -31,7 +31,8 @@ final class BuilderCompilation implements Compilation
         $this->builder = $builder ?? static fn(CommandRunner $r, array $tenants, string $template, string $logs, ?array $ports, array $security,
                                                PhpLimits $limits, bool $http3 = true, array $http3Off = [])
             => new ServerConfigurationBuilder($r, $tenants, $template, $logs, hybridPorts: $ports, security: $security, phpLimits: $limits,
-                http3: $http3, previousVhost: (new \OlsCpanel\Php\LsphpGuard())->previous(...), http3Off: $http3Off);
+                http3: $http3, previousVhost: (new \OlsCpanel\Php\LsphpGuard())->previous(...), http3Off: $http3Off,
+                earlySuspended: \OlsCpanel\Events\PreStage::reader());
     }
 
     public function compile(?array $hybridPorts): array

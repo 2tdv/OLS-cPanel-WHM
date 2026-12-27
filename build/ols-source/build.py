@@ -88,7 +88,7 @@ def main():
         run(["git", "apply", str(HERE / "patches" / name)], cwd=work / "openlitespeed")
     cache = third_party_cache(source)
     if third_party_complete(cache):
-        run(["cp", "-a", str(cache), str(work / "third-party")])
+        run(["cp", "-a", "--reflink=auto", str(cache), str(work / "third-party")])
     else:
         checkout(source["third_party"], source["third_party_commit"], work / "third-party")
         for name in source["third_party_patches"]:
@@ -103,7 +103,7 @@ def main():
     # Cache a complete third-party tree even when the server compile fails afterwards.
     if not cache.exists() and third_party_complete(work / "third-party"):
         cache.parent.mkdir(parents=True, exist_ok=True)
-        run(["cp", "-a", str(work / "third-party"), str(cache)])
+        run(["cp", "-a", "--reflink=auto", str(work / "third-party"), str(cache)])
     manifest = {"schema_version": 1, "kind": "ols-product-build", "started_at": started,
                 "finished_at": datetime.now(timezone.utc).isoformat(), "source": source,
                 "patch_sha256": {n: sha256(HERE / "patches" / n) for n in source["patches"]},

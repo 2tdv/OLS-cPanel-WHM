@@ -39,6 +39,14 @@ use OlsCpanel\Ols\Generation\LocalEngine;
  * Finally, for a restricting event, when the reconciler service runs, the hook waits (at most $applyWait seconds) until the
  * reconciler has consumed the spooled event, that is until a configuration that includes it is active: when cPanel's
  * operation returns, OLS already serves the restriction. A timeout only ends the wait; the restriction deadline still holds.
+ *
+ * RV-67 (500s between cPanel's database suspension and the post hook): the hook is also registered on stage "pre" of
+ * Accounts::suspendacct and Accounts::Remove (PRE_EVENTS). cPanel runs a pre hook before it changes anything and waits for it; a
+ * script that prints "1" never aborts the operation (the hook always does). The pre stage (recordPre, see PreStage) writes the
+ * account's marker, spools a "pre" event and waits at most PRE_WAIT seconds for the reconciler to activate the generation that
+ * serves the suspension page; the compile treats the account as suspended while the marker is active (PreStage::TTL). The post
+ * stage removes the marker (cPanel's own state now says the same); an operation cPanel aborted leaves no post hook, and the
+ * marker simply expires. The account of these events is data.args.user in cPanel's pre and post payloads (accountOf).
  */
 final class HookEntry
 {
@@ -74,6 +82,13 @@ final class HookEntry
     public const PURGE_EVENTS = ['Accounts::suspendacct', 'Accounts::Remove'];
     /** The longest wait of the hook for the reconciler to apply a restricting event (RV-65). */
     public const APPLY_WAIT = 45;
+    /** RV-67: events whose pre stage the hook is also registered on (PreStage); the post stage of each confirms the marker. */
+    public const PRE_EVENTS = ['Accounts::suspendacct', 'Accounts::Remove'];
+    /**
+     * RV-67: the longest wait of a pre-stage hook for the activation of the early restriction. cPanel waits for the hook, so this is
+     * added to the suspension; it is the whole point (the next cPanel step suspends the database), and a timeout only ends the wait.
+     */
+    public const PRE_WAIT = 20;
     public const RECONCILER_SERVICE = 'ols-cpanel-reconciler.service';
     /** restrict waits for the activation lock, which an activation holds for its bounded duration. */
     private const RESTRICT_TIMEOUT = 300;
@@ -101,7 +116,7 @@ final class HookEntry
                                 private readonly string $intents = self::INTENTS, private readonly ?string $objcacheState = null,
                                 private readonly bool $refreshCpanelCaches = false, private readonly ?\Closure $purge = null,
                                 private readonly int $applyWait = 0, private readonly string $etc = '/etc',
-                                ?\Closure $clock = null, ?\Closure $sleep = null)
+                                ?\Closure $clock = null, ?\Closure $sleep = null, private readonly string $preStage = PreStage::DIR)
     {
         $this->runner = $runner ?? new LocalCommandRunner(LocalCommandRunner::MAX_OUTPUT, true);
         $this->clock = $clock ?? static fn(): float => microtime(true);
@@ -137,6 +152,13 @@ final class HookEntry
         $event = ['category' => $context['category'] ?? null, 'event' => $context['event'] ?? null,
             'stage' => $context['stage'] ?? null, 'time' => microtime(true),
             'user' => self::first($context['user'] ?? null, $data['user'] ?? null, $data['username'] ?? null)];
+        // RV-67: the pre stage only restricts early (marker, spooled event, bounded wait); any other pre event is not ours.
+        if ($event['stage'] === 'pre') {
+            if (in_array($event['event'], self::PRE_EVENTS, true) && $event['category'] === 'Whostmgr') {
+                $this->recordPre($event, $data, $stderr);
+            }
+            return;
+        }
         // A password change (WHM passwd, UAPI Users::change_password, the cPanel interface) changes /etc/shadow, a shell change
         // /etc/passwd, and neither changes anything the configuration depends on: only cPanel's caches are refreshed. Nothing of
         // the payload (a password change's holds the password) is kept.
@@ -182,6 +204,13 @@ final class HookEntry
                     ['olduser' => $data['user'], 'newuser' => $data['newuser']], JSON_THROW_ON_ERROR), 0600);
             }
         }
+        // RV-67: the post stage confirms (suspension, removal) or ends (unsuspension) an early restriction: cPanel's own state is in place.
+        if (in_array($event['event'], [...self::PRE_EVENTS, 'Accounts::unsuspendacct'], true)) {
+            $account = self::accountOf($data);
+            if ($account !== null) {
+                PreStage::clear($this->preStage, $account);
+            }
+        }
         // RV-65: before the reconciler can see the event, so its first pass reads current cPanel caches.
         if ($this->refreshCpanelCaches && in_array($event['event'], self::ACCOUNT_EVENTS, true)) {
             $this->refreshCaches($stderr);
@@ -198,11 +227,60 @@ final class HookEntry
             | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
         // The account is data.user for these WHM events (context.user is the operator, e.g. root).
         if ($this->purge !== null && in_array($event['event'], self::PURGE_EVENTS, true)) {
-            $this->purgeAccount($data['user'] ?? null, $stderr);
+            $this->purgeAccount(self::accountOf($data), $stderr);
         }
         if ($this->applyWait > 0 && in_array($event['event'], self::RESTRICTING, true)) {
             $this->waitApplied($name, $stderr);
         }
+    }
+
+    /**
+     * The pre stage (RV-67): records the early restriction before cPanel's own steps run. In order: the account's marker (PreStage:
+     * the compile treats the account as suspended for PreStage::TTL seconds), the spooled "pre" event (wakes the reconciler, which
+     * compiles at once and consumes the event with the activation), and a wait of at most PRE_WAIT seconds for that consumption. No
+     * restriction epoch is raised (the restriction is not confirmed: the epoch deadline would stop OLS if cPanel aborted), no cache
+     * refresh (nothing changed yet), no purge. Never throws; cPanel's operation is never failed from here.
+     * @param array<string,mixed> $event
+     * @param array<string,mixed> $data
+     * @param resource $stderr
+     */
+    private function recordPre(array $event, array $data, $stderr): void
+    {
+        $account = self::accountOf($data);
+        if ($account === null) {
+            fwrite($stderr, "ols-cpanel event hook: no valid account in the pre-stage event; nothing restricted early\n");
+            return;
+        }
+        $now = ($this->clock)();
+        PreStage::sweep($this->preStage, $now);
+        PreStage::record($this->preStage, $account, (string) $event['event'], $now);
+        $event['user'] = $account;
+        if (!is_dir($this->spool) && !@mkdir($this->spool, 0700, true)) {
+            throw new \RuntimeException("cannot create {$this->spool}");
+        }
+        ksort($event, SORT_STRING);
+        $name = self::newName();
+        self::writeDurable("{$this->spool}/$name", json_encode($event, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+            | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
+        if ($this->applyWait > 0) {
+            $this->waitApplied($name, $stderr, min($this->applyWait, self::PRE_WAIT));
+        }
+    }
+
+    /**
+     * The account of a WHM account event: data.args.user (cPanel's own call shape, where data.user is the operator), else data.user,
+     * else data.username; never "root" or "nobody". Null when none is a valid account name.
+     * @param array<string,mixed> $data
+     */
+    public static function accountOf(array $data): ?string
+    {
+        $args = is_array($data['args'] ?? null) ? $data['args'] : [];
+        foreach ([$args['user'] ?? null, $data['user'] ?? null, $data['username'] ?? null] as $candidate) {
+            if (is_string($candidate) && preg_match(CachePolicy::USER, $candidate) === 1 && !in_array($candidate, ['root', 'nobody'], true)) {
+                return $candidate;
+            }
+        }
+        return null;
     }
 
     /**
@@ -256,8 +334,9 @@ final class HookEntry
      * includes it is active), at most $applyWait seconds, and only while the reconciler service runs. Never throws.
      * @param resource $stderr
      */
-    private function waitApplied(string $name, $stderr): void
+    private function waitApplied(string $name, $stderr, ?int $limit = null): void
     {
+        $limit ??= $this->applyWait;
         try {
             $active = $this->runner->run('reconciler-active', ['/usr/bin/systemctl', 'is-active', '--quiet', self::RECONCILER_SERVICE], 20);
         } catch (\Throwable) {
@@ -266,14 +345,14 @@ final class HookEntry
         if ($active['exit_code'] !== 0) {
             return;  // nothing would consume it now; the restriction deadline applies
         }
-        $deadline = ($this->clock)() + $this->applyWait;
+        $deadline = ($this->clock)() + $limit;
         while (true) {
             clearstatcache();
             if (!file_exists("{$this->spool}/$name")) {
                 return;
             }
             if (($this->clock)() >= $deadline) {
-                fwrite($stderr, "ols-cpanel event hook: the event is not applied after {$this->applyWait} s; the reconciler applies it"
+                fwrite($stderr, "ols-cpanel event hook: the event is not applied after $limit s; the reconciler applies it"
                     . " (restriction deadline enforcement meanwhile)\n");
                 return;
             }

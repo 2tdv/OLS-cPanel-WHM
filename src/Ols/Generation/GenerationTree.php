@@ -64,8 +64,10 @@ final class GenerationTree
 
     /** Summary fields the plugins read; per vhost only these model fields. */
     // cache (FV-01), waf and security (FV-02): read by the plugins and by `ols-cpanel waf status`.
-    public const SUMMARY_FIELDS = ['hybrid_vhosts', 'htaccess_blockers', 'tls_sources', 'suspended_accounts', 'missing_alias_dirs',
-        'cache', 'waf', 'security'];
+    // hybrid_reasons (application, PHP-FPM pool) and held_vhosts (RV-69): why a vhost is on Apache that is not an .htaccess blocker.
+    // apps: the Application Manager applications served natively per vhost (uri, type, root, startup, binary, mode); the Applications pages.
+    public const SUMMARY_FIELDS = ['hybrid_vhosts', 'hybrid_reasons', 'held_vhosts', 'apps', 'htaccess_blockers', 'tls_sources', 'suspended_accounts',
+        'missing_alias_dirs', 'cache', 'waf', 'security'];
     public const SUMMARY_VHOST_FIELDS = ['user', 'type', 'docroot', 'aliases', 'php', 'php_handler'];
 
     private CpanelSurface $surface;

@@ -13,7 +13,7 @@ that replaces one is checked against it: byte-for-byte for configuration output 
 
 | Package | Contents |
 |---|---|
-| `ols-cpanel-openlitespeed` | OLS 1.9.3 with the product patches (0001–0009), `ols-cpanel.service`, `ols-cpanel-logs.service`, reload helper, epoch start guard. No install scripts. |
+| `ols-cpanel-openlitespeed` | OLS 1.9.4 with the product patches (0001–0011), `ols-cpanel.service`, `ols-cpanel-logs.service`, reload helper, epoch start guard. No install scripts. |
 | `ols-cpanel-php-redis` | phpredis (pinned) prebuilt for each EA4 PHP version with an index of PHP API numbers and build ids, plus its checksum-pinned source for building other versions on the server (`build/php-ext/`). No install scripts; `ols-cpanel php-ext` activates it. |
 | `ols-cpanel` | PHP engine (`/usr/local/ols-cpanel/lib`, CLI `/usr/local/ols-cpanel/bin/ols-cpanel`, run with cPanel's own PHP), Rust `ols-cpanel-broker` and `ols-cpanel-activator`, the reconciler unit, the cPanel hook entry point, WHM and cPanel plugins with their built interface, the installer. Install scripts only place files; nothing is activated by the package manager. |
 

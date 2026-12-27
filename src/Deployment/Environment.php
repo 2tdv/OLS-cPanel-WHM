@@ -36,6 +36,8 @@ final class Environment
     public readonly Host $host;
     /** cPanel's EasyApache 4 profile directory (the recommended profile goes to custom/ below it). */
     public readonly string $ea4Root;
+    /** cPanel's ignore list of outdated services (RV-71); a file under the state directory in tests. */
+    public readonly string $cpanelIgnoreFile;
     /** The page cache tree (one store per `<account>@<vhost>`) a cutover empties before OLS serves. */
     public readonly string $cacheRoot;
     public readonly Compilation $compilation;
@@ -62,6 +64,7 @@ final class Environment
         $this->cacheRoot = $cacheRoot ?? ($state === self::STATE ? CachePolicy::CACHE_ROOT : $state . '/cache');
         // Test isolation: only the production state directory means the real EasyApache 4 profile directory.
         $this->ea4Root = $ea4Root ?? ($state === self::STATE ? Ea4Profile::ROOT : $state . '/ea4-profiles');
+        $this->cpanelIgnoreFile = $state === self::STATE ? WebServerRefresh::IGNORE_FILE : $state . '/ignore_outdated_services';
         $this->host = new Host($runner, $sleep);
         $this->compilation = $compilation ?? new BuilderCompilation($runner);
         $this->platform = $platform ?? self::observePlatform(...);

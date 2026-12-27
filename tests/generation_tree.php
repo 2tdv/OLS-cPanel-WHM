@@ -73,8 +73,8 @@ try {
         }
         // summary.json is product-only (the plugins' data); the lab tree has none.
         $summary = json_decode($files['summary.json'], true, 64, JSON_THROW_ON_ERROR);
-        check(array_keys($summary) === ['cache', 'compiled_at', 'htaccess_blockers', 'hybrid_vhosts', 'missing_alias_dirs', 'security',
-            'suspended_accounts', 'tls_sources', 'vhosts', 'waf'] && $summary['hybrid_vhosts'] === $compiled['summary']['hybrid_vhosts']
+        check(array_keys($summary) === ['apps', 'cache', 'compiled_at', 'held_vhosts', 'htaccess_blockers', 'hybrid_reasons', 'hybrid_vhosts',
+            'missing_alias_dirs', 'security', 'suspended_accounts', 'tls_sources', 'vhosts', 'waf'] && $summary['hybrid_vhosts'] === $compiled['summary']['hybrid_vhosts']
             && $summary['cache'] == ($compiled['summary']['cache'] ?? null) && $summary['waf'] == ($compiled['summary']['waf'] ?? null)
             && array_keys($summary['vhosts']['olstest2.example.test']) === ['aliases', 'docroot', 'php', 'php_handler', 'type', 'user']
             && preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', $summary['compiled_at']) === 1
@@ -97,4 +97,11 @@ try {
 } finally {
     exec('/usr/bin/rm -rf -- ' . escapeshellarg($temp));
 }
+// RV-69: the reason a vhost is on Apache (an application, an unreadable pool, a held vhost) reaches summary.json.
+$reason = "Passenger application: the site's .htaccess rewrite rules would apply to the application's URIs";
+$withReasons = json_decode((new GenerationTree($temp))->summaryJson(['hybrid_vhosts' => ['a.example.test'],
+    'hybrid_reasons' => ['a.example.test' => [$reason]], 'held_vhosts' => ['b.example.test' => ['held']], 'htaccess_blockers' => ['a.example.test' => []]]),
+    true, 64, JSON_THROW_ON_ERROR);
+check($withReasons['hybrid_reasons']['a.example.test'] === [$reason] && $withReasons['held_vhosts']['b.example.test'] === ['held'],
+    'summary.json records the application hybrid reason and the held vhosts');
 echo "$count generation tree equivalence checks passed.\n";

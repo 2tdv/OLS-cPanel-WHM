@@ -427,6 +427,7 @@ fn dispatch(state: &State, socket: Socket, peer: &Peer, req: Request) -> Value {
         (Socket::Admin, "admin.objcache") => state.panel.objcache(req.args),
         (Socket::Admin, "admin.login_guard") => state.panel.login_guard(req.args),
         (Socket::Admin, "admin.http3") => state.panel.http3(req.args),
+        (Socket::Admin, "admin.apps") if empty_args => state.panel.admin_apps(),
         (Socket::Admin, "admin.audit") => state.panel.audit(req.args),
         (Socket::Admin, "admin.notify") if empty_args => state.panel.notify(),
         (Socket::Admin, "admin.notify_set") => state.panel.notify_set(req.args),
@@ -454,6 +455,10 @@ fn dispatch(state: &State, socket: Socket, peer: &Peer, req: Request) -> Value {
         },
         (Socket::Tenant, "tenant.sites") if empty_args => match tenant(peer) {
             Some(user) => state.panel.tenant_sites(&user),
+            None => Err(("FORBIDDEN", "tenant operations require a non-root account".into())),
+        },
+        (Socket::Tenant, "tenant.apps") if empty_args => match tenant(peer) {
+            Some(user) => state.panel.tenant_apps(&user),
             None => Err(("FORBIDDEN", "tenant operations require a non-root account".into())),
         },
         (Socket::Tenant, "tenant.cache_stats") if empty_args => match tenant(peer) {
@@ -515,8 +520,8 @@ fn dispatch(state: &State, socket: Socket, peer: &Peer, req: Request) -> Value {
         (Socket::Engine, "engine.events_quarantine") => state.engine.events_quarantine(req.args),
         (Socket::Engine, "engine.restrictions_fold") if empty_args => state.engine.restrictions_fold(),
         (Socket::Admin, "server.status" | "server.metrics" | "plan.latest" | "generation.list" | "doctor.report" | "job.list" | "php.status"
-                        | "admin.requests" | "admin.notify" | "admin.notify_test" | "admin.schedule" | "admin.bundle")
-        | (Socket::Tenant, "tenant.status" | "tenant.domains" | "tenant.sites" | "tenant.cache_stats" | "tenant.php" | "tenant.objcache" | "tenant.requests")
+                        | "admin.requests" | "admin.notify" | "admin.notify_test" | "admin.schedule" | "admin.bundle" | "admin.apps")
+        | (Socket::Tenant, "tenant.status" | "tenant.domains" | "tenant.sites" | "tenant.apps" | "tenant.cache_stats" | "tenant.php" | "tenant.objcache" | "tenant.requests")
         | (Socket::Engine, "engine.status" | "engine.events" | "engine.restrictions_fold") => {
             Err(("BAD_ARGS", "this operation takes no arguments".into()))
         }
@@ -875,7 +880,7 @@ mod tests {
         reply["error"]["code"].as_str().unwrap_or("")
     }
 
-    const ADMIN_OPS: [&str; 29] = ["server.status", "server.metrics", "admin.metrics", "inventory.accounts", "compat.findings", "plan.latest",
+    const ADMIN_OPS: [&str; 30] = ["admin.apps","server.status", "server.metrics", "admin.metrics", "inventory.accounts", "compat.findings", "plan.latest",
                                    "generation.list", "doctor.report", "job.list", "job.status", "cap.issue", "cap.execute", "cache.stats",
                                    "admin.cache_limits", "admin.objcache", "admin.login_guard", "admin.http3", "php.status", "admin.requests", "admin.request_status", "admin.audit", "admin.notify", "admin.notify_set", "admin.notify_test",
                                    "admin.schedule", "admin.schedule_add", "admin.schedule_cancel", "admin.update", "admin.bundle"];
@@ -889,7 +894,7 @@ mod tests {
                 assert_eq!(code(&call(&s, socket, op, json!({}))), "UNKNOWN_OPERATION", "{op}");
             }
         }
-        for op in ADMIN_OPS.iter().chain(&["tenant.status", "tenant.domains", "tenant.sites", "tenant.cache_stats", "tenant.cache_purge", "tenant.php", "tenant.php_restart", "tenant.objcache", "tenant.logs", "tenant.php_errors", "tenant.perf", "tenant.request", "tenant.requests", "tenant.metrics"]) {
+        for op in ADMIN_OPS.iter().chain(&["tenant.status", "tenant.domains", "tenant.sites", "tenant.apps", "tenant.cache_stats", "tenant.cache_purge", "tenant.php", "tenant.php_restart", "tenant.objcache", "tenant.logs", "tenant.php_errors", "tenant.perf", "tenant.request", "tenant.requests", "tenant.metrics"]) {
             assert_eq!(code(&call(&s, Socket::Engine, op, json!({}))), "UNKNOWN_OPERATION", "{op}");
         }
         // A tenant cannot reach any admin operation, nor learn which take arguments.
@@ -902,6 +907,9 @@ mod tests {
             assert_eq!(code(&call(&s, Socket::Admin, op, json!({"x": 1}))), "BAD_ARGS", "{op}");
         }
         assert_eq!(code(&call_as(&s, Socket::Tenant, 1, "tenant.sites", json!({"user": "x"}))), "BAD_ARGS");
+        assert_eq!(code(&call_as(&s, Socket::Tenant, 1, "tenant.apps", json!({"user": "x"}))), "BAD_ARGS");
+        assert_eq!(code(&call_as(&s, Socket::Tenant, 0, "tenant.apps", json!({}))), "FORBIDDEN");
+        assert_eq!(code(&call(&s, Socket::Admin, "admin.apps", json!({"user": "x"}))), "BAD_ARGS");
         assert_eq!(code(&call_as(&s, Socket::Tenant, 1, "tenant.cache_stats", json!({"user": "x"}))), "BAD_ARGS");
         assert_eq!(code(&call(&s, Socket::Admin, "tenant.cache_purge", json!({}))), "UNKNOWN_OPERATION");
         assert_eq!(code(&call_as(&s, Socket::Tenant, 1, "tenant.php", json!({"user": "x"}))), "BAD_ARGS");

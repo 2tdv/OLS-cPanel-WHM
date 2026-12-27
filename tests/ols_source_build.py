@@ -42,7 +42,7 @@ assert "ExecReload=/usr/libexec/ols-cpanel/ols-cpanel-reload" in (HERE / "ols-cp
 logship = (HERE / "ols-cpanel-logship").read_text()
 assert "mkfifo -m 0620" in logship and "chown root:nobody" in logship and "0622" not in logship and '<>"$DIR/access.fifo"' in logship and "--suffix=-bytes_log" in logship
 unit = (HERE / "ols-cpanel.service").read_text()
-assert "Requires=ols-cpanel-logs.service" in unit
+assert "Wants=ols-cpanel-logs.service" in unit and not [d for d in unit.splitlines() if d.startswith("Requires=")]  # RV-79
 assert "SuccessExitStatus=255" in unit and "ConditionPathExists=/usr/local/lsws/conf/httpd_config.conf" in unit
 
 with tempfile.TemporaryDirectory() as temp:

@@ -89,6 +89,16 @@ exactly these mounts.
 - `/usr/sbin/runuser -u <user> -- /usr/bin/find -P <path>/wordfence-waf.php -maxdepth 0 -type f -readable -printf %u\0`,
   where the path lies in that user's home directory (CMP-08: the file a translated Wordfence firewall line prepends must be
   a regular file the tenant can read and owns; the output is the owner's name, nothing else)
+- CMP-01 (Application Manager applications, "Application Manager applications (CMP-01)" below):
+  `/usr/bin/grep -r -I -l -i -Z -e passenger -- /etc/apache2/conf.d/userdata` (exactly this argv), `/usr/bin/cat <include>` where
+  `<include>` is `/etc/apache2/conf.d/userdata/` followed by one or more `/`-separated components matching
+  `[A-Za-z0-9_-][A-Za-z0-9_.-]*` (never resolved), `/usr/bin/cat /usr/local/lsws/fcgi-bin/lswsgi`,
+  `/usr/bin/test -x <path>` for `<path>` under `/opt/cpanel/`, `/opt/alt/`, `/usr/bin/`, `/usr/local/bin/` (the interpreter),
+  `/usr/bin/test -f /usr/local/lsws/fcgi-bin/<starter>` (the `test` rule above), as the tenant
+  `/usr/sbin/runuser -u <user> -- /usr/bin/find -P <path> -maxdepth 0 -type d|f -readable -printf %u\0` for a `<path>` in that
+  user's home (the application's root and startup file, and the document root: the output is the owner's name, nothing else), and
+  `/usr/sbin/runuser -u <user> -- <ruby> -e 'require "rack"; require "lsapi"'` (`<ruby>` under `/opt/cpanel/`, `/usr/bin/`,
+  `/usr/local/bin/`; the expression is fixed, byte for byte: whether the Rack starter can load its two gems as the account).
 - `/opt/cpanel/<version>/root/usr/bin/php -n -r <the builder's constant code, byte-identical>`
 - `/usr/bin/hostname -f`, `/usr/sbin/ip -6 -o addr show scope global`
 - `/usr/bin/systemctl start --no-block ols-cpanel-php.service` (exactly this argv; FV-10: the reconciler asks the root PHP
@@ -108,7 +118,7 @@ exactly these mounts.
   `/usr/bin/find -L <the fixed cPanel roots> -printf ...` (the roots: `/etc/userdatadomains`, `/etc/trueuserdomains`,
   `/var/cpanel/users`, `/var/cpanel/userdata`, `/var/cpanel/suspended`, `/var/cpanel/ssl/apache_tls`, `/etc/cpanel/ea4/php.conf`,
   `/etc/apache2/conf/httpd.conf`, `/etc/apache2/conf.modules.d`, `/etc/apache2/conf.d/modsec2.conf`, `/etc/apache2/conf.d/modsec`,
-  `/etc/apache2/conf.d/modsec_vendor_configs`), `/usr/bin/find -L /opt/cpanel -maxdepth 5 ( -path '/opt/cpanel/*/root/etc/php-fpm.d/*' -o
+  `/etc/apache2/conf.d/modsec_vendor_configs`, `/etc/apache2/conf.d/userdata`), `/usr/bin/find -L /opt/cpanel -maxdepth 5 ( -path '/opt/cpanel/*/root/etc/php-fpm.d/*' -o
   -path '/opt/cpanel/*/root/usr/bin/*php' ) -printf ...`, and as the tenant
   `/usr/sbin/runuser -u <user> -- /usr/bin/find -H <docroot> -name .htaccess ( -type f -o -type l ) -printf ...` and
   `/usr/sbin/runuser -u <user> -- /usr/bin/find -L <dir in the user's home> -maxdepth 1 -name .htaccess -printf ...`. A broker
@@ -180,11 +190,12 @@ commands add `"command"` and their details). `hook` is the one exception: it alw
 | `install --cutover --plan=<id> [--yes]` | Under the deployment lock: the plan read again and required unchanged since the approval, its full compile digest (configuration and referenced files) checked, and checked again immediately before the first host change; backups and `recover.sh`, recovery timer, hooks registered, hybrid changes (tweaks, `mod_remoteip` include, nftables table, Apache restarted on 81/444 and verified) in every default plan, with or without hybrid vhosts (only `--native` plans skip them), Apache off 80/443, `profile.json`, the activation of exactly the plan's digest (`ConfigurationActivator::activate(digest)` refuses any other compile), OLS started, health of every vhost, `cutover.json` written, then the timer disarmed and its recovery service verified stopped; any failure (the record and the disarm included) runs `recover.sh`. |
 | `apache-return --prepare \| --execute [--yes]` | Runs the latest backup's `recover.sh` (OLS stopped, Apache restored and verified, profile removed), then the CLI removes the hook registrations (`recover.sh` does not depend on the product). `--execute` takes the deployment lock after the approval (waiting up to 900 s for a running reconcile pass), selects and validates the backup again under it and refuses one other than the approved; the recovery timer is disarmed only after Apache is verified serving, otherwise kept or armed again (10 min). |
 | `sync [--watch] [--interval=N] [--force]` | Reconcile once (or as the service loop, with the 5 s enforcement thread). Runs as `olscpanel` through `engine.sock`, or as root directly. The service loop compiles only when a source changed (RV-48): before compiling, a pass takes the metadata digest of the compile's inputs (`Events\InputDigest`: the profile and epoch, the product input files, cPanel's userdata, accounts, certificates, PHP handlers, Apache and ModSecurity files, the EasyApache PHP trees, the tenants' `.htaccess` files by path, type, inode, size, mtime and ctime, the IPv6 addresses and the automatic PHP limits) and, when it equals the one of the pass that produced the active generation, reports `{"action": "unchanged", "compiled": false}` without compiling. Every compiling pass reports `"compiled": true` and `"compile_reason"` (`no_baseline`, `events`, `inputs_changed`, `interval`, `transient`, `generation_changed`, `unhealthy`, `inputs_unavailable`, `forced`). It compiles anyway at least every 15 minutes (`Reconciler::FULL_COMPILE_SECONDS`, for what the digest cannot see: the root-owned `.htaccess` above the homes, the global alias directories), after a pass that failed, while events are pending, and after a pass that met an unreadable `.htaccess` or PHP-FPM pool or kept an lsphp back. A single pass (no `--watch`) always compiles. The service loop also runs a pass at once (`"trigger": "htaccess_watch"`) when the tenant `.htaccess` watch's token changed, at most 6 such passes a minute ("Fast .htaccess changes", CMP-02). |
-| `hook` | cPanel hook entry: reads the event on stdin, raises the restriction epoch for restricting events (or, when that fails, writes a durable restriction intent first), spools the event, always prints exactly `1`. RV-65: after an account event (create, modify, package change, suspend, unsuspend, remove, restore, transfer) it first waits for the second after the last `/etc/passwd`/`/etc/shadow` change and runs `whmapi1 listaccts` and `php_get_vhost_versions` as root, so cPanel's password caches (`/etc/passwd.cache`, `/etc/shadow.nouids.cache`, which the broker's read-only `/etc` cannot rebuild) are current for the reconciler's first pass; after a suspension or removal it purges the account's page cache stores; after a restricting event, once cut over and while the reconciler service runs, it returns only when the reconciler has consumed the event (at most 45 s; the restriction deadline is unchanged). The reconciler retries a failed pass every 3 s (instead of 15 s) while a restricting event is pending, and at once when a new event arrives. |
-| `hooks install \| verify \| remove` | Registers the product hook entry `/usr/local/ols-cpanel/libexec/ols-cpanel-hook` (a fixed wrapper running `ols-cpanel hook`; cPanel runs script hooks without arguments) on stage `post` for the events in `ols_events.RESTRICTING` and the account, domain, PHP, certificate and `.htaccess` change events (`Deployment\Hooks::EVENTS`), plus cPanel's password change (`Passwd::ChangePasswd`, cache refresh only), through `manage_hooks`; `Cpanel` and `Passwd` events with `--escalateprivs=1`. Upgrade registers a missing event; remove and uninstall remove every registration of the entry. |
+| `hook` | cPanel hook entry: reads the event on stdin, raises the restriction epoch for restricting events (or, when that fails, writes a durable restriction intent first), spools the event, always prints exactly `1`. RV-65: after an account event (create, modify, package change, suspend, unsuspend, remove, restore, transfer) it first waits for the second after the last `/etc/passwd`/`/etc/shadow` change and runs `whmapi1 listaccts` and `php_get_vhost_versions` as root, so cPanel's password caches (`/etc/passwd.cache`, `/etc/shadow.nouids.cache`, which the broker's read-only `/etc` cannot rebuild) are current for the reconciler's first pass; after a suspension or removal it purges the account's page cache stores; after a restricting event, once cut over and while the reconciler service runs, it returns only when the reconciler has consumed the event (at most 45 s; the restriction deadline is unchanged). On stage `pre` of a suspension or removal it records the account's time-limited marker, spools a `pre` event and waits at most 20 s for the activation (RV-67). The reconciler retries a failed pass every 3 s (instead of 15 s) while a restricting event is pending, and at once when a new event arrives. |
+| `hooks install \| verify \| remove` | Registers the product hook entry `/usr/local/ols-cpanel/libexec/ols-cpanel-hook` (a fixed wrapper running `ols-cpanel hook`; cPanel runs script hooks without arguments) on stage `post` for the events in `ols_events.RESTRICTING` and the account, domain, PHP, certificate and `.htaccess` change events (`Deployment\Hooks::EVENTS`), plus cPanel's password change (`Passwd::ChangePasswd`, cache refresh only), through `manage_hooks`, and on stage `pre` for `Accounts::suspendacct` and `Accounts::Remove` (`Deployment\Hooks::PRE_EVENTS`, RV-67: the early restriction, below); `Cpanel` and `Passwd` events with `--escalateprivs=1`. Upgrade registers a missing event; remove and uninstall remove every registration of the entry. |
 | `generation list \| inspect <id>`, `rollback`, `recover` | Activator views and operations. |
 | `waf status`, `waf blocked [--limit=N]` | WAF state of the active generation with `security.json`'s exceptions, and the newest blocked requests (FV-02; formats under "WAF and security"). |
 | `http3 status [--lines=N]` | HTTP/3 input (with the per-domain off list), the UDP 443 firewall state (read-only inspection) and the HTTP/1.x, HTTP/2 and HTTP/3 share of each vhost of the active generation (FV-04, root; "HTTP/3"). |
+| `apps status [--user=U]` | The Application Manager applications (Passenger) of the active generation and whether OpenLiteSpeed serves each, or why the site stays on Apache (CMP-01, root, read-only): `{active_generation, user, apps: [{user, domain, uri, type: nodejs\|python\|ruby\|null, root, served, reason}]}` from `summary.json` (`apps`, `hybrid_reasons`); a site kept on Apache is one row with `uri`, `type` and `root` null. The WHM and cPanel "Applications" pages read the same summary in the broker. |
 | `http3 off --domain=D`, `http3 on --domain=D` | The per-domain HTTP/3 switch (CMP-07, root): adds a vhost of the active generation to the input's `off` list, or removes a name from it; the next reconciler pass compiles it ("HTTP/3"). |
 | `objcache status [--account=U]`, `enable --account=U [--memory=MB]`, `disable --account=U`, `flush --account=U`, `configure-wordpress --account=U --path=DIR [--php=ea-phpNN]`, `package --name=P (--memory=MB \| --remove)`, `reconcile` | Per-account object cache (FV-09), root only; see "Object cache". |
 | `php-ext status`, `install [--php=ea-phpNN]`, `remove`, `sync` | The PHP `redis` extension in every EA4 PHP version (root), see "PHP redis extension (object cache)". `remove` clears the wish to keep it active (the PHP environment service keeps running for lsphp and OPcache). |
@@ -310,7 +321,9 @@ generation tree files) are checked byte-for-byte against the Python functions in
 
 ## Account lifecycle hooks
 
-Every registration uses stage `post`; `Deployment\Hooks::EVENTS` and `ols_events.EVENTS` are checked for exact equality.
+Every registration of `Deployment\Hooks::EVENTS` uses stage `post` (checked for exact equality with `ols_events.EVENTS`); the only
+registrations on stage `pre` are `Deployment\Hooks::PRE_EVENTS` (`ols_events.PRE_EVENTS`): `Whostmgr` `Accounts::suspendacct` and
+`Accounts::Remove`, not blocking, no escalated privileges (RV-67, below).
 The hook spools a reconcile event; the reconciler compiles the complete current cPanel inventory, so account names,
 main domains and addresses replace their previous configuration automatically. A successful explicit empty account
 array removes the final tenant's vhosts while keeping the cPanel proxy and default vhosts; missing API data still refuses.
@@ -324,6 +337,46 @@ array removes the final tenant's vhosts while keeping the cPanel proxy and defau
 | `Whostmgr` | `Accounts::Create`, `Accounts::Remove` | Apply package settings on creation; removal, including after transfer away, stops and removes the old instance and orphan state. Removal also raises the restriction epoch. |
 | `Passwd` | `ChangePasswd` | The one password change hook of cPanel (`Cpanel::ChangePasswd`, reached by WHM `passwd` and UAPI `Users::change_password`), registered with escalated privileges: only refreshes cPanel's password caches (RV-65); nothing is spooled (the payload holds the password), no restriction, no wait. |
 | `Whostmgr` | `Accounts::set_shell` | cPanel's shell change (`Whostmgr::Accounts::Shell::set_shell`, which also serves the shell steps of a package change and of a restore), post stage: only refreshes cPanel's password caches (RV-65), because `/etc/passwd` changed; nothing is spooled, no restriction, no wait. WHM "Manage Shell Access" goes through `modifyacct`, which also raises `Accounts::Modify`. |
+
+### Pre-stage restriction (RV-67)
+
+cPanel's `scripts/suspendacct` runs the pre-stage hooks first, then suspends the account's MySQL users, then the rest of the
+suspension (the `/var/cpanel/suspended/<user>` marker among it), then the post-stage hooks. A script hook that prints `1`
+never aborts the operation (only a message does; the product hook always prints exactly `1`). Until the generation that serves
+the suspension page is active, the uncached pages of the account answer 500 (WordPress has no database). Account removal
+(`Whostmgr::Accounts::Remove`, whose pre hook is `blocking` in cPanel) has the same shape. So the entry also handles stage `pre`
+(`HookEntry::recordPre`, `Events\PreStage`); the account is `data.args.user` (cPanel's payload; `data.user` is the operator
+`root`), else `data.user`; `root` and `nobody` never. In order, and fast:
+
+1. The marker `/var/lib/ols-cpanel/presuspend/<user>.json` (directory 0755, file 0644 so the unprivileged reconciler reads it),
+   `{"event", "time", "user"}`, written durably (temporary name, sync, rename). Markers older than `PreStage::KEEP` (3600 s)
+   are deleted by every pre-stage hook run.
+2. A spooled event with `"stage": "pre"` and the account as `user`, no `epoch`. It wakes the reconciler (a pending restricting
+   event is retried every 3 s) and is consumed with the activation like any event.
+3. A wait of at most `HookEntry::PRE_WAIT` (20 s, and never more than the post stage's wait; none while the reconciler service
+   is stopped or before cut over) until the spool entry is consumed. cPanel waits for this, so it lengthens the suspension by
+   the time of one reconcile pass; the next cPanel step is the database suspension, so the wait is the point. A timeout only
+   ends the wait.
+
+Not done at the pre stage: no restriction epoch (the restriction is unconfirmed; the 300 s deadline would stop OLS for a
+suspension cPanel aborted), no password cache refresh (nothing has changed yet), no page cache purge (the post stage does it).
+
+**Compile.** `ServerConfigurationBuilder` takes the accounts of `PreStage::active` (the `earlySuspended` reader that
+`BuilderCompilation` passes) as suspended in addition to the accounts with cPanel's marker: the same suspension-page
+rules and page cache disabled, and `summary.suspended_accounts` lists them. A marker is **active** while its age is below
+`PreStage::TTL` (120 s), it is for the file's own user, it names a pre event (`Accounts::suspendacct` or `Accounts::Remove`) and its
+time is not more than 5 s in the future; a malformed marker or a link is ignored. `InputDigest` includes the active set (`early`),
+so a marker appearing or running out makes the next pass compile instead of skipping it.
+
+**Ending.** The post stage of the same event removes the marker (cPanel's own state now says the same; the restriction is
+confirmed: epoch raised, caches refreshed, page cache purged, wait for the activation, all as before). The post stage of
+`Accounts::unsuspendacct` removes the account's marker too. An operation that cPanel aborts after the pre stage (a failing
+pre hook of another product, a later error, an interrupted command) never fires a post hook: the marker stops counting after
+120 s without any further action, and the next pass compiles the account from cPanel's real state. Nothing needs to remove it,
+so a crash of the hook, of the reconciler or of cPanel cannot leave a suspension behind; the worst case is a site that shows the
+suspension page for at most 120 s (plus one pass) when cPanel changed its mind. A real suspension that takes longer than 120 s is
+covered by cPanel's own marker from the moment cPanel writes it. A pre stage that failed (unwritable directory) is only reported
+on stderr; the post stage works as before, so a failed or missing pre registration costs only the early window.
 
 A rename is durably recorded in `account-renames/<nanoseconds>-<random>.json` (root directory 0700, file 0600;
 only `olduser` and `newuser`, no complete hook payload). The root `ols-cpanel-objcache.service` processes these jobs
@@ -683,6 +736,20 @@ is not patched: a root watch tells the reconciler that an `.htaccess` changed, a
 - **Delay.** Write to served change: the debounce (1 s) + the next loop round (up to 1 s) + the digest (about 1 s at 25
   accounts) + the compile (about 5 s at 25 accounts) + the activation and graceful restart (about 1.5 s): about 9-10 s on the
   lab, against up to about 70 s before. The compile is now the larger part; it grows with the number of accounts.
+- **Reuse in the compile (`Events\HtaccessCache`, `HtaccessCachedRunner`).** The compile's PHP work is milliseconds; its time is
+  the broker round trips (about 1,000 commands at 25 accounts, one `runuser` per `.htaccess` listing, read and ancestor read of
+  every vhost). The service loop keeps, in memory only, what the digest of the same pass already listed: the digest's `find`
+  per document root answers the compile's own listing of that root (same files, same order), the compile's `cat` of a tenant
+  `.htaccess` is answered from memory when the file's key (inode, size, mtime, ctime from the digest listing) equals the key
+  the text was read under, an ancestor directory the digest found without an `.htaccess` is answered as absent, the root-owned
+  `.htaccess` above the homes is read once per pass, and the same is done for cPanel's userdata files, the PHP-FPM pool files
+  and the presence of a certificate (`test -f`, answered only when the listing has the file). Every other command, and every
+  read whose key is missing, older than 30 s or changed, runs as before, as the tenant, through the same broker rule; nothing
+  survives a restart; a file whose mtime or ctime is within 2 s of its listing is not kept; the texts are kept per account; a
+  symlinked `.htaccess` has no key and is never read, cached or followed by the cache (it stays a blocker); a listing that
+  fails or does not parse is dropped. The compile output is byte-identical with the cache cold and warm
+  (`tests/htaccess_cache.php`). On the recorded lab fixture a warm compile makes 28 of 78 commands, and the `.htaccess`
+  commands drop from 38 to 2.
 - **Why not inotify.** One inotify watch per directory: the 25 lab document roots hold about 36,000 directories, 64% of the
   default `fs.inotify.max_user_watches` (56,567 with 7 GiB of RAM), and the limit is shared with every root process; 1,000
   WordPress accounts would need 0.5 to 3 million watches (about 1 KiB of kernel memory each), and every new directory
@@ -784,6 +851,57 @@ a 531 KB static file on three vhosts of two accounts, the vhost's own certificat
 the HTTP/3 and HTTP/2 lines in the right vhost's domlog and the share the parser computes, and the opt-out leaving no UDP socket,
 no Alt-Svc and a failing HTTP/3 request with HTTP/2 intact.
 
+## Application Manager applications (CMP-01)
+
+cPanel's Application Manager (Passenger: Node.js, Python WSGI, Ruby Rack) registers an application per account and writes its
+Passenger directives into the Apache includes of the vhost (`/etc/apache2/conf.d/userdata/{std,ssl}/2_4/<user>/<vhost>/*.conf`,
+the same layout other plugins use for their includes). Those files are what Apache runs, so they are the compile's input
+(`Ols\Compiler\AppServers`, byte-equivalent to `build/vm-qualification/app_servers.py`, tests/compile_replay_apps.py). The compile
+reads them with the broker commands listed under "Engine socket" and does one of two things per vhost, never a guess:
+
+- **Native.** Every application of the vhost can be reproduced exactly: each becomes an OpenLiteSpeed `appserver` context appended to the
+  vhost's `vhconf.conf` (`context /<base>/ { type appserver; location <root>/; binPath; appType node|wsgi|rails; startupFile;
+  maxConns; appserverEnv; env ... }`, lab twin identical) and `summary.apps` lists them (`uri`, `type`, `root`, `startup`,
+  `binary`, `mode`). OLS runs the application as the owner of the vhost's document root (`setUIDMode 2`; the compile requires that
+  owner to be the account), serves the files of `<root>/public/` itself and sends everything else to the application; the restart
+  marker is `<root>/tmp/restart.txt`, the file Application Manager's Restart button touches. Node.js applications use OLS's WebSocket
+  proxying to the application's socket, so a Node.js application with WebSockets is native without any opt-out.
+- **Hybrid** (with the hybrid profile; `--native` refuses the compile): the vhost stays on Apache, with the reasons in
+  `summary.hybrid_reasons[<vhost>]`, each starting with `Passenger application: ` (shown in the switch plan and in `status`).
+
+Conditions for native, all of them (a failing one is the reason):
+
+| Kind | Passenger input | OLS context | Needs on the server |
+|---|---|---|---|
+| Node.js | `PassengerAppType node` (or only `PassengerNodejs` given, or startup file `app.js`), `PassengerNodejs` = `/opt/cpanel/ea-nodejs<N>/bin/node` or `/usr[/local]/bin/node[js]`, startup file default `app.js` (`.mjs` uses the ESM starter) | `appType node`, `binPath` the interpreter, `maxConns 100` | `/usr/local/lsws/fcgi-bin/lsnode.js` (`lsnodesm.js` for `.mjs`) and the interpreter |
+| Python | `PassengerAppType wsgi`, `PassengerPython` = `/usr[/local]/bin/python*` or `/opt/alt/python<N>/bin/python*`, startup file default `passenger_wsgi.py` | `appType wsgi`, `binPath /usr/local/lsws/fcgi-bin/lswsgi`, `maxConns 6` | `lswsgi` (an ELF program linked to one libpython, shipped in the OLS RPM for the system Python 3.9) whose libpython matches the application's `python<N.M>` |
+| Ruby | `PassengerAppType rack`, `PassengerRuby` = `/opt/cpanel/ea-ruby<N>/root/usr/bin/ruby` or `/usr[/local]/bin/ruby*`, startup file `config.ru` only | `appType rails`, `binPath` the interpreter, `maxConns 6`, `RACK_ENV` | `/usr/local/lsws/fcgi-bin/RackRunner.rb` and a Ruby that loads `rack` and `lsapi` as the account |
+
+Common conditions: the application root is a plain absolute path below the account's home, a readable directory of the account
+(not a link), with a readable startup file of the account (not a link); the base URI is one or more plain segments (never `/`, never
+a path cPanel itself serves such as `/cgi-sys`, `/cgi-bin`, `/.well-known`, `/cpanelwebcall`, `/mailman`); base URIs of one vhost never
+overlap; the environment is `production`, `development` or `staging` (`appserverEnv` 1, 0, 2; `PASSENGER_APP_ENV` is set too);
+`SetEnv NAME value` lines of the include (the vhost's, they reach every application) become `env` lines when the name is plain and the
+value is printable ASCII without `$ # { } \` and the backquote, and the name is not one the starters or the product set (`LSNODE_*`,
+`LS_*`, `LSAPI_*`, `PASSENGER_*`, `NODE_ENV`, `RACK_ENV`, `RAILS_ENV`, `WSGI_ENV`, `WSGI_ROOT`, `RAILS_ROOT`, `PYTHONPATH`, `HOME`); the std
+and ssl includes describe the same applications; the site's translated `.htaccess` has no rewrite rule (those would apply to the
+application's URIs under OLS' context rules, which this release cannot show equal to Apache).
+
+Refused, so the vhost stays on Apache: any Passenger directive other than `PassengerAppRoot`, `PassengerBaseURI`, `PassengerAppType`,
+`PassengerStartupFile`, `PassengerNodejs`, `PassengerPython`, `PassengerRuby`, `PassengerAppEnv`, `PassengerEnabled on` and
+`PassengerAppGroupName`; any other directive or section (other than `IfModule` of Passenger) in a file that mentions Passenger; an
+application on the root URI; an interpreter in the account's home (a virtualenv, `nodevenv`) or anywhere the product does not know; a
+missing starter, interpreter or application file; an include that applies to every vhost of the account or of the server, belongs to no
+vhost of the account, or cannot be read or listed. Includes of accounts the product does not serve are ignored.
+
+The reconciler's input digest covers `/etc/apache2/conf.d/userdata`, so registering or removing an application is compiled within
+seconds. After a change the running application keeps its old settings until it restarts: OLS keeps application processes across
+graceful restarts, and the restart marker (Application Manager's Restart) restarts it. A restart on every change and the
+cPanel plugin's view of the applications (status, restart, log) are not part of this release.
+
+The OLS RPM ships the starters `lsnode.js`, `lsnodesm.js`, `RackRunner.rb` and `lswsgi` (built from the pinned wsgi-lsapi against the system
+Python 3.9). The `lsapi` Ruby gem is not packaged by the product, so Ruby applications stay on Apache.
+
 ## Hybrid profile constraints
 
 - Default and automatic fallback (HR-D14). Every installation has the hybrid profile unless prepared with `--native`.
@@ -840,7 +958,7 @@ path that is missing while its `.ols-old` exists is moved back first). Stale `.o
 
 Each generation tree carries `summary.json` (an `engine.apply` file path): the compile summary of
 `ServerConfigurationBuilder` (vhosts with user/type/docroot/aliases/php/php_handler, `hybrid_vhosts`,
-`htaccess_blockers` per vhost, `tls_sources`, `suspended_accounts`, `missing_alias_dirs`) plus
+`hybrid_reasons` and `held_vhosts` per vhost, `apps` (CMP-01: per vhost the Application Manager applications served natively, each `{uri, type: node|wsgi|rack, root, startup, binary, mode}`; the "Applications" pages), `htaccess_blockers` per vhost, `tls_sources`, `suspended_accounts`, `missing_alias_dirs`) plus
 `"compiled_at"`. The broker reads the active generation's copy; with no active generation it reads the
 latest plan (`plans/<id>.json`, which embeds the same summary). OLS real-time statistics come from the
 `.rtreport*` files in `/run/ols-cpanel/status/` (the server `statDir`) (format of OLS 1.9.3; unknown lines are ignored, an unknown
@@ -909,6 +1027,7 @@ its own mode (0600); the old copy is gzip-compressed once it has been quiet for 
 | `cache.stats` | `{"account": text, "domain": text}` (both optional) | `ols-cpanel cache stats [--account=..] [--domain=..] --format=json`, as `generation.list` gives its own: `{observed_at, source, exit_code, output}` with `output` the report of "LSCache management"; a refusal (unknown account or domain) is `REFUSED`. Synchronous, 30 s limit. |
 | `admin.objcache` | none (read), or `{"automatic": true\|false}` (write) | `ols-cpanel objcache status --format=json` as `{observed_at, source, exit_code, output}` (every account with its `origin`, the `automatic` mode; "Object cache"). A write first runs `ols-cpanel objcache auto --on\|--off --format=json` (anything else is `BAD_ARGS`), is appended to the audit log (`event: objcache_automatic_set`, `args: ["--on"\|"--off"]`) and answers with the status after the change. Admin socket only. |
 | `admin.login_guard` | none (read), or `{"enabled": true\|false}` (write) | `ols-cpanel login-guard status --format=json` as `{observed_at, source, exit_code, output}` (the switch, limits, blocked addresses with their counts, recent blocks; "Login guard"). A write first runs `ols-cpanel login-guard set --enabled=yes\|no --format=json` (anything else is `BAD_ARGS`), is appended to the audit log (`event: login_guard_set`) and answers with the status after the change. Admin socket only. |
+| `admin.apps` | none | `{observed_at, engine_source, apps: [{user, domain, uri, type, root, served, reason}]}`: every account's Application Manager applications, read from the active summary only (nothing runs; same rows as `ols-cpanel apps status`; "Applications"). Admin socket only. |
 | `admin.http3` | none (read), or `{"domain": name, "enabled": true\|false}` (write) | `ols-cpanel http3 status --format=json` as `{observed_at, source, exit_code, output}` (the input with its off list, the firewall state, the protocol share per vhost; "HTTP/3"). A write first runs `ols-cpanel http3 on\|off --domain=<domain> --format=json` (a domain that is not a vhost of the active generation is `REFUSED`; a malformed name, only one of the two keys or anything else is `BAD_ARGS`), is appended to the audit log (`event: http3_domain_set`, `args: ["on"\|"off", domain]`) and answers with the status after the change. Admin socket only. |
 | `admin.cache_limits` | none (read), or any of `{"per_site_mb": 16..102400, "server_percent": 1..50, "server_max_gb": 1..2048}` (whole numbers, write) | `ols-cpanel cache limits [--per-site-mb=..] [--server-percent=..] [--server-max-gb=..] --format=json`, as `cache.stats` gives its report: `{observed_at, source, exit_code, output}` with `output` the report of "LSCache management" (automatic cleanup). A write validates the bounds before any command runs (`BAD_ARGS`; the engine checks them again, `REFUSED`) and is appended to the audit log (`event: cache_limits_set`). Admin socket only. |
 | `admin.audit` | `{"query", "page", "size", "event", "result"}` (all optional; `event` lower-case letters and underscores, `result` `ok` or `failed`) | The broker's audit log, newest first ("Operations"): `{"observed_at", "source", "total", "page", "size", "records": [{"time", "event", "actor", "action", "scope", "job", "result": "ok"\|"failed", "detail"}], "events": [names present], "truncated", "window_bytes"}`. Reads the last 4 MiB of the log; digests are never shown. |
@@ -973,18 +1092,19 @@ a domain the summary does not contain. `install --prepare` embeds the compile su
 | `tenant.perf` | `{"domain"}` | `{"user", "domain", "observed_at", "reachable", "status", "http_version", "server", "time_first_ms", "time_second_ms", "tls": {verified, verify_code}, "compression": {state: "on"\|"off"\|"not_html", encoding}, "cache": {state: "hit"\|"miss"\|"none", litespeed, cache_control, expires, etag, last_modified}, "http3": {advertised, alt_svc}, "cache_subsites": [{path, state: "hit"\|"miss"\|"none"\|"unreachable"}], "slow_urls": {available: false, reason}}` (`cache_subsites`: when the front page has no LSCache header, up to two WordPress folders directly under the document root, found as the account with `find`, are checked the same way): two HTTPS requests from the server to the domain's own address with its Host and SNI; at most one check per account every 15 s (`RATE_LIMITED`). An unreachable site is a result (`reachable: false`). |
 | `tenant.request` | `{"subject": cache\|php\|htaccess\|ssl\|performance\|logs\|domains\|other, "text": 1..1000 characters}` | `{"user", "request": {id, user, subject, text, created_at, status, done_at}}`: a request to the administrator. One per account per 60 s and at most 10 open (`RATE_LIMITED`). |
 | `tenant.requests` | none | `{"user", "observed_at", "subjects", "max_text", "requests": [...]}`: the caller's own requests, newest first. |
+| `tenant.apps` | `{user, observed_at, engine_source, apps: [{domain, uri, type, root, served, reason}]}`: the caller's own Application Manager applications from the active summary (`apps`: served natively; `hybrid_reasons` that start with "Passenger application: ": the site stays on Apache, one row without `uri`, `type` and `root`); `user` comes from the socket peer and no argument is accepted (CMP-01, "Applications"). |
 | `tenant.sites` | `[{domain, type, docroot, engine, php_version, php_handler, tls: {present, not_after}, suspended}]` from the active summary and the certificate files (expiry parsed by the broker), `observed_at` |
 
 ### Gateways
 
 WHM `index.cgi` (root only, as today): `GET ?api=<name>` for the read operations (names: `status`, `metrics`,
-`inventory`, `compat`, `plan`, `generations`, `doctor`, `jobs`, `job`, `cache`, `cache_limits`, `objcache`, `login_guard`, `http3`, `php`, `history`, `requests`, `audit`, `notify`, `schedule`, `update`, `bundle`), query arguments validated against the
+`inventory`, `compat`, `plan`, `generations`, `doctor`, `jobs`, `job`, `cache`, `cache_limits`, `objcache`, `login_guard`, `http3`, `apps`, `php`, `history`, `requests`, `audit`, `notify`, `schedule`, `update`, `bundle`), query arguments validated against the
 operation's schema; `POST ?action=<name>` with a JSON body `{"scope", "digest"}` for mutations (cpsrvd's
 session token in the URL is the CSRF boundary; the gateway also requires the header
 `X-OLS-cPanel-Request: 1`). `?api=cache` takes the optional `account` (`^[a-z0-9][a-z0-9_-]{0,31}$`) and `domain` (a lower-case
 domain name) and calls `cache.stats`; `POST ?action=ols.cache_purge` takes the scope `server`, `account:<user>` or
-`domain:<domain>` (the same grammar) with the status digest, like every server-scoped action; `?api=cache_limits` takes no argument and calls `admin.cache_limits`, and `POST ?action=cache_limits` (header required, no digest: a settings change, not a job) takes a JSON object of at least one of `per_site_mb`, `server_percent`, `server_max_gb` as whole numbers inside their bounds and relays `admin.cache_limits`; `?api=objcache` takes no argument and calls `admin.objcache`, and `POST ?action=objcache_automatic` (header required, no digest) takes exactly `{"automatic": true|false}` and relays `admin.objcache`; `?api=login_guard` takes no argument and calls `admin.login_guard`, and `POST ?action=login_guard` (header required, no digest) takes exactly `{"enabled": true|false}` and relays `admin.login_guard`; `?api=http3` takes no argument and calls `admin.http3`, and `POST ?action=http3_domain` (header required, no digest) takes exactly `{"domain": <lower-case domain>, "enabled": true|false}` and relays `admin.http3`; `?api=php` takes no argument and calls `php.status`; the Operations reads ("Operations") `?api=audit` (`query`, `page`, `size`, `event`, `result`; `admin.audit`), `?api=notify`, `?api=schedule`, `?api=bundle` (no argument) and `?api=update` (optional `refresh=1`; `admin.update`), `POST ?action=notify_settings` / `notify_test` / `schedule_add` / `schedule_cancel` (header required, no digest, a strict JSON body per action as in the table above; they relay `admin.notify_set`, `admin.notify_test`, `admin.schedule_add`, `admin.schedule_cancel`), the jobs `ols.support_bundle`, `ols.support_bundle_raw` and `ols.update` with scope `server`, and `GET ?download=bundle-<10 digits>-<8 hex>.tar.gz`, which serves that file of `/var/lib/ols-cpanel/support/` as an attachment (never through a link, at most 21 MiB; any other name is `BAD_QUERY`); `?api=history` takes the optional `resolution` (`hour`, `day`, `week`) and `vhost` (a lower-case domain name) and calls `admin.metrics`; `ols.php_restart` takes `server` or `account:<user>`, `ols.opcache_install` `server` or `version:ea-phpNN`, `ols.php_env_repair` `server`. cPanel `index.live.php`:
-`GET ?api=sites|htaccess|status|cache|php|objcache|logs|php_errors|perf|requests|htaccess_backups|history` (`cache` calls `tenant.cache_stats`, `php` calls `tenant.php`, `objcache` calls `tenant.objcache`; none of these takes a query argument; `history` calls `tenant.metrics` and takes only the optional `resolution` and `vhost`, the broker refusing a vhost that is not the account's) and
+`domain:<domain>` (the same grammar) with the status digest, like every server-scoped action; `?api=cache_limits` takes no argument and calls `admin.cache_limits`, and `POST ?action=cache_limits` (header required, no digest: a settings change, not a job) takes a JSON object of at least one of `per_site_mb`, `server_percent`, `server_max_gb` as whole numbers inside their bounds and relays `admin.cache_limits`; `?api=objcache` takes no argument and calls `admin.objcache`, and `POST ?action=objcache_automatic` (header required, no digest) takes exactly `{"automatic": true|false}` and relays `admin.objcache`; `?api=login_guard` takes no argument and calls `admin.login_guard`, and `POST ?action=login_guard` (header required, no digest) takes exactly `{"enabled": true|false}` and relays `admin.login_guard`; `?api=apps` takes no argument and calls `admin.apps`; `?api=http3` takes no argument and calls `admin.http3`, and `POST ?action=http3_domain` (header required, no digest) takes exactly `{"domain": <lower-case domain>, "enabled": true|false}` and relays `admin.http3`; `?api=php` takes no argument and calls `php.status`; the Operations reads ("Operations") `?api=audit` (`query`, `page`, `size`, `event`, `result`; `admin.audit`), `?api=notify`, `?api=schedule`, `?api=bundle` (no argument) and `?api=update` (optional `refresh=1`; `admin.update`), `POST ?action=notify_settings` / `notify_test` / `schedule_add` / `schedule_cancel` (header required, no digest, a strict JSON body per action as in the table above; they relay `admin.notify_set`, `admin.notify_test`, `admin.schedule_add`, `admin.schedule_cancel`), the jobs `ols.support_bundle`, `ols.support_bundle_raw` and `ols.update` with scope `server`, and `GET ?download=bundle-<10 digits>-<8 hex>.tar.gz`, which serves that file of `/var/lib/ols-cpanel/support/` as an attachment (never through a link, at most 21 MiB; any other name is `BAD_QUERY`); `?api=history` takes the optional `resolution` (`hour`, `day`, `week`) and `vhost` (a lower-case domain name) and calls `admin.metrics`; `ols.php_restart` takes `server` or `account:<user>`, `ols.opcache_install` `server` or `version:ea-phpNN`, `ols.php_env_repair` `server`. cPanel `index.live.php`:
+`GET ?api=sites|htaccess|status|cache|php|objcache|apps|logs|php_errors|perf|requests|htaccess_backups|history` (`cache` calls `tenant.cache_stats`, `php` calls `tenant.php`, `objcache` calls `tenant.objcache`, `apps` calls `tenant.apps`; none of these takes a query argument; `history` calls `tenant.metrics` and takes only the optional `resolution` and `vhost`, the broker refusing a vhost that is not the account's) and
 `POST ?action=cache_purge` or `?action=php_restart` with the header `X-OLS-cPanel-Request: 1` and a JSON body `{}` or `{"domain": <domain>}` for the purge, `{}` for the restart (at most 1 KiB,
 no other key), which calls `tenant.cache_purge` or `tenant.php_restart` on the tenant socket (40 s client timeout) and needs the account's feature
 (`FEATURE_DISABLED` otherwise). Broker errors map to HTTP status as in the WHM gateway, plus `REFUSED` 422 and

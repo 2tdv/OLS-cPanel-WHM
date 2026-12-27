@@ -845,6 +845,13 @@ $demandPath = "$digestDir/php-demand.json";
 $digest = static fn(DigestRunner $r, ?Profile $p = null, int $epoch = 2): string => (new Events\InputDigest($r, ["$digestDir/template", "$digestDir/security.json",
     "$digestDir/absent.json"], $demandPath))->digest($p ?? new Profile(true, null), $epoch);
 $base = $digest($runner);
+// The input digest changes when an announcement appears or runs out, so the next pass compiles.
+$earlyRunner = new DigestRunner();
+$earlyRunner->answers = $runner->answers;
+$withEarly = static fn(array $early): string => (new Events\InputDigest($earlyRunner, ["$digestDir/template", "$digestDir/security.json",
+    "$digestDir/absent.json"], $demandPath, static fn(): array => $early))->digest(new Profile(true, null), 2);
+check($withEarly([]) === $base && $withEarly(['olscpa' => 'Accounts::suspendacct']) !== $withEarly([]),
+    'RV-67: an announcement (and its expiry) changes the input digest; none leaves it unchanged');
 check($digest($runner) === $base && preg_match('/^[0-9a-f]{64}$/D', $base) === 1, 'the digest of unchanged inputs is stable');
 check(count(array_keys($runner->names, 'input-htaccess-olscpa', true)) === 4 && count(array_keys($runner->names, 'input-htaccess-olscpb', true)) === 2
     && count(array_keys($runner->names, 'input-ancestor-olscpa', true)) === 2 && count(array_keys($runner->names, 'input-ancestor-olscpb', true)) === 2,
@@ -1431,6 +1438,131 @@ $rvRunner->calls = [];
 $rvAnswer(json_encode(['context' => ['category' => 'Cpanel', 'event' => 'Accounts::set_shell', 'stage' => 'post'], 'data' => []]));
 check($rvRunner->calls === [] && count(glob("$rvSpool/*.json")) === 1, 'RV-65 hook: only the Whostmgr category is the shell change');
 array_map('unlink', glob("$rvSpool/*.json"));
+// RV-67: the pre stage (cPanel's suspendacct suspends the database before the post hook): marker, spooled event, bounded wait; the
+// post stage confirms; an aborted operation leaves nothing that sticks.
+$preDir = "$rvState/presuspend";
+$preHook = new HookEntry($rvSpool, $rvRunner, '/opt/activator', "$rvState/restrictions", null, true, $purger, 30, $rvEtc, $rvClock, $rvSleep, $preDir);
+$preAnswer = static function (string $input) use ($preHook): array {
+    $out = fopen('php://memory', 'w+');
+    $err = fopen('php://memory', 'w+');
+    $preHook->handle($input, $out, $err);
+    rewind($out);
+    rewind($err);
+    return [stream_get_contents($out), stream_get_contents($err)];
+};
+// cPanel's own payload shape: the account is data.args.user, data.user is the operator.
+$prePayload = static fn(string $event, string $stage, string $user = 'lthx04'): string => json_encode(['context' => ['category' => 'Whostmgr',
+    'event' => $event, 'stage' => $stage, 'escalateprivs' => 1], 'data' => ['args' => ['user' => $user, 'reason' => 'abuse', 'disallowun' => 0],
+    'result' => 1, 'user' => 'root']]);
+$rvRunner->calls = [];
+$rvRunner->active = 0;
+$purged = [];
+$purgeResult = ['result' => 'purged'];
+$polls = 0;
+$consumeAfter = 3;
+$rvNow = (float) ((int) $rvNow + 10) + 0.5;
+$started = $rvNow;
+[$printed, $stderr] = $preAnswer($prePayload('Accounts::suspendacct', 'pre'));
+$spooled = glob("$rvSpool/*.json") ?: [];
+check($printed === '1' && $stderr === '' && $polls === 3 && $spooled === [], 'RV-67 pre: prints exactly 1 and returns once the reconciler consumed the pre event');
+check(array_column($rvRunner->calls, 'name') === ['reconciler-active'] && $purged === [],
+    'RV-67 pre: no restriction epoch raised, no cPanel cache read, no purge (nothing has changed yet, nothing is confirmed)');
+check(Events\PreStage::active($preDir, $rvNow) === ['lthx04' => 'Accounts::suspendacct']
+    && (substr(sprintf('%o', fileperms("$preDir/lthx04.json")), -4) === '0644') && (substr(sprintf('%o', fileperms($preDir)), -4) === '0755'),
+    'RV-67 pre: the account (data.args.user, not the operator) has an active marker, readable by the reconciler');
+check(Events\PreStage::active($preDir, $rvNow + Events\PreStage::TTL - 1) !== [] && Events\PreStage::active($preDir, $rvNow + Events\PreStage::TTL) === [],
+    'RV-67 pre: the marker counts for TTL seconds and not longer (expiry without any hook)');
+// The spooled pre event itself (held back from consumption here).
+$consumeAfter = null;
+$preAnswer($prePayload('Accounts::suspendacct', 'pre', 'lthx05'));
+$spooled = glob("$rvSpool/*.json") ?: [];
+$record = json_decode((string) file_get_contents($spooled[0]), true);
+check(count($spooled) === 1 && $record['stage'] === 'pre' && $record['event'] === 'Accounts::suspendacct' && $record['user'] === 'lthx05'
+    && !array_key_exists('epoch', $record) && Reconciler::restricting([['name' => 'x', 'event' => $record]]),
+    'RV-67 pre: the spooled event has stage pre, the account, no epoch, and counts as restricting (fast retry)');
+array_map('unlink', $spooled);
+// A pre-stage wait the reconciler never ends is bounded by PRE_WAIT, not the post stage's wait.
+$rvNow += 1;
+$started = $rvNow;
+[$printed, $stderr] = $preAnswer($prePayload('Accounts::Remove', 'pre', 'lthx06'));
+check($printed === '1' && $rvNow - $started >= HookEntry::PRE_WAIT && $rvNow - $started < HookEntry::PRE_WAIT + 1
+    && str_contains($stderr, 'not applied after ' . HookEntry::PRE_WAIT . ' s')
+    && Events\PreStage::active($preDir, $rvNow) === ['lthx04' => 'Accounts::suspendacct', 'lthx05' => 'Accounts::suspendacct', 'lthx06' => 'Accounts::Remove'],
+    'RV-67 pre: a removal is announced the same way; the wait is bounded to ' . HookEntry::PRE_WAIT . ' s and the marker stays');
+array_map('unlink', glob("$rvSpool/*.json") ?: []);
+// Post confirms: pre then post. The marker is gone (cPanel's own state takes over), the post stage does what it always did.
+$rvRunner->calls = [];
+$consumeAfter = 1;
+$polls = 0;
+[$printed, $stderr] = $preAnswer($prePayload('Accounts::suspendacct', 'post'));
+$names = array_column($rvRunner->calls, 'name');
+check($printed === '1' && $names === ['restrict', 'cpanel-cache-refresh', 'cpanel-cache-refresh', 'reconciler-active'] && $purged === ['lthx04']
+    && !is_file("$preDir/lthx04.json") && is_file("$preDir/lthx05.json"),
+    'RV-67 post after pre: the post stage still raises the epoch, refreshes the caches and purges, and removes only that account\'s marker');
+// The post-only path (a hook registered before the upgrade, or a pre stage that failed): nothing to clear, nothing breaks.
+$rvRunner->calls = [];
+$purged = [];
+$polls = 0;
+[$printed, $stderr] = $preAnswer($prePayload('Accounts::suspendacct', 'post', 'lthx07'));
+check($printed === '1' && $stderr === '' && array_column($rvRunner->calls, 'name') === ['restrict', 'cpanel-cache-refresh', 'cpanel-cache-refresh', 'reconciler-active']
+    && $purged === ['lthx07'] && Events\PreStage::active($preDir, $rvNow) === ['lthx05' => 'Accounts::suspendacct', 'lthx06' => 'Accounts::Remove'],
+    'RV-67 post only: unchanged behavior, other accounts\' markers untouched');
+// An unsuspension ends an announcement for the account.
+$consumeAfter = null;
+[$printed] = $preAnswer($prePayload('Accounts::unsuspendacct', 'post', 'lthx05'));
+check($printed === '1' && !is_file("$preDir/lthx05.json") && is_file("$preDir/lthx06.json"),
+    'RV-67: the unsuspension of an account clears its announcement');
+array_map('unlink', glob("$rvSpool/*.json") ?: []);
+// Removal post clears too.
+$preAnswer($prePayload('Accounts::Remove', 'post', 'lthx06'));
+check(!is_file("$preDir/lthx06.json"), 'RV-67: the post stage of a removal clears the announcement');
+array_map('unlink', glob("$rvSpool/*.json") ?: []);
+// Aborted suspension: pre, no post. The marker expires; the compile then reads cPanel's real state again. Also the sweep.
+$rvRunner->active = 3;
+$preAnswer($prePayload('Accounts::suspendacct', 'pre', 'lthx08'));
+$at = $rvNow;
+check(Events\PreStage::reader($preDir, static fn(): float => $at + 10)() === ['lthx08' => 'Accounts::suspendacct']
+    && Events\PreStage::reader($preDir, static fn(): float => $at + 130)() === [], 'RV-67 abort: no post hook within TTL, the account is no longer announced');
+file_put_contents("$preDir/lthx09.json", json_encode(['event' => 'Accounts::suspendacct', 'time' => $rvNow - 4000, 'user' => 'lthx09']));
+$rvNow += 5;
+$preAnswer($prePayload('Accounts::suspendacct', 'pre', 'lthx10'));
+check(!is_file("$preDir/lthx09.json") && is_file("$preDir/lthx08.json") && is_file("$preDir/lthx10.json"),
+    'RV-67: a hook run deletes the markers older than ' . Events\PreStage::KEEP . ' s');
+array_map('unlink', glob("$rvSpool/*.json") ?: []);
+// A marker nobody should trust: malformed, another user's file name, future-dated, a link, an event that is not a pre event.
+foreach (['{bad', json_encode(['event' => 'Accounts::suspendacct', 'time' => $rvNow, 'user' => 'other']),
+    json_encode(['event' => 'Accounts::suspendacct', 'time' => $rvNow + 3600, 'user' => 'lthx11']),
+    json_encode(['event' => 'Accounts::unsuspendacct', 'time' => $rvNow, 'user' => 'lthx11']), '[]'] as $bad) {
+    file_put_contents("$preDir/lthx11.json", $bad);
+    check(!array_key_exists('lthx11', Events\PreStage::active($preDir, $rvNow)), 'RV-67: an untrustworthy marker is ignored: ' . substr($bad, 0, 40));
+}
+unlink("$preDir/lthx11.json");
+symlink("$preDir/lthx10.json", "$preDir/lthx12.json");
+check(!array_key_exists('lthx12', Events\PreStage::active($preDir, $rvNow)), 'RV-67: a symbolic link is not a marker');
+unlink("$preDir/lthx12.json");
+// Invalid or missing account, a pre event that is not ours, a payload that names only the operator: nothing recorded, still 1.
+$before = glob("$preDir/*.json");
+foreach ([$prePayload('Accounts::suspendacct', 'pre', '../etc'), $prePayload('Accounts::suspendacct', 'pre', 'root'),
+    $prePayload('Accounts::unsuspendacct', 'pre'), $prePayload('Accounts::Create', 'pre')] as $payload) {
+    [$printed] = $preAnswer($payload);
+    check($printed === '1' && glob("$preDir/*.json") === $before && (glob("$rvSpool/*.json") ?: []) === [], 'RV-67 pre: nothing recorded for ' . substr($payload, 0, 90));
+}
+// An unwritable marker directory: reported, never a failure for cPanel, nothing spooled.
+$brokenPre = new HookEntry($rvSpool, $rvRunner, '/opt/activator', "$rvState/restrictions", null, true, $purger, 30, $rvEtc, $rvClock, $rvSleep, '/proc/ols-cpanel-no-marker');
+$out = fopen('php://memory', 'w+');
+$err = fopen('php://memory', 'w+');
+$brokenPre->handle($prePayload('Accounts::suspendacct', 'pre'), $out, $err);
+rewind($out);
+rewind($err);
+check(stream_get_contents($out) === '1' && str_contains(stream_get_contents($err), 'ols-cpanel event hook:') && (glob("$rvSpool/*.json") ?: []) === [],
+    'RV-67 pre: an unwritable marker directory is reported and never fails cPanel\'s operation');
+// accountOf: both payload shapes.
+check(HookEntry::accountOf(['user' => 'lthx04']) === 'lthx04' && HookEntry::accountOf(['args' => ['user' => 'lthx04'], 'user' => 'root']) === 'lthx04'
+    && HookEntry::accountOf(['user' => 'root']) === null && HookEntry::accountOf(['username' => 'lthx04']) === 'lthx04' && HookEntry::accountOf([]) === null,
+    'RV-67: the account of an event is data.args.user, else data.user (never the operator)');
+// The registered pre events are the names the marker accepts.
+check(HookEntry::PRE_EVENTS === ['Accounts::suspendacct', 'Accounts::Remove']
+    && array_column(OlsCpanel\Deployment\Hooks::PRE_EVENTS, 1) === HookEntry::PRE_EVENTS, 'RV-67: the pre-stage registrations and the hook agree');
 // The production wiring (EngineContext::hook): the purge empties the account's stores through CacheManager; the wait only once cut over.
 $wireState = temp_dir();
 $wireCache = "$wireState/cache";
@@ -1772,6 +1904,35 @@ foreach ([['--lines=0'], ['--lines=20001'], ['--lines=x'], ['--lines'], ['extra'
 }
 [$code, $stdout] = $run(new Application([new Command\Http3StatusCommand($stranger, $h3Input, $h3Logs, $h3Firewall)]), ['http3', 'status', '--format=json']);
 check($code === 1 && json_decode($stdout, true)['result'] === 'refused', 'http3 status: root only');
+// apps status (CMP-01 follow-up, root): the applications of the active generation's summary, served or kept on Apache with the reason.
+check(in_array('apps status', array_map(static fn(Command $c): string => implode(' ', $c->words()), Application::defaultCommands()), true),
+    'apps status registered in the application');
+$appsState = temp_dir();
+mkdir("$appsState/generations/g1", 0755, true);
+symlink("$appsState/generations/g1", "$appsState/active");
+$appVhost = static fn(string $user): array => ['user' => $user, 'type' => 'main', 'docroot' => "/home/$user/public_html"];
+file_put_contents("$appsState/generations/g1/summary.json", json_encode([
+    'vhosts' => ['a.test' => $appVhost('usera'), 'b.test' => $appVhost('userb'), 'c.test' => $appVhost('usera')],
+    'apps' => ['a.test' => [['uri' => '/py', 'type' => 'wsgi', 'root' => '/home/usera/py', 'startup' => 'passenger_wsgi.py', 'binary' => '/usr/bin/python3', 'mode' => 'production'],
+        ['uri' => '/api', 'type' => 'node', 'root' => '/home/usera/api', 'startup' => 'app.js', 'binary' => '/usr/bin/node', 'mode' => 'production']],
+        'b.test' => [['uri' => '/rb', 'type' => 'rack', 'root' => '/home/userb/rb', 'startup' => 'config.ru', 'binary' => '/usr/bin/ruby', 'mode' => 'development']]],
+    'hybrid_reasons' => ['c.test' => ['Passenger application: the applications\' base URIs overlap', 'Passenger application: x'], 'a.test' => ['PHP-FPM pool unreadable']]]));
+$appsContext = new EngineContext(0, 'root', static fn(string $role): Engine => throw new LogicException(), null, $appsState);
+$appsApp = new Application([new Command\AppsStatusCommand($appsContext)]);
+[$code, $stdout] = $run($appsApp, ['apps', 'status', '--format=json']);
+$apps = json_decode($stdout, true);
+check($code === 0 && array_map(static fn(array $r): array => [$r['user'], $r['domain'], $r['uri'], $r['type'], $r['served']], $apps['apps']) === [
+    ['usera', 'a.test', '/api', 'nodejs', true], ['usera', 'a.test', '/py', 'python', true], ['usera', 'c.test', null, null, false], ['userb', 'b.test', '/rb', 'ruby', true]]
+    && $apps['apps'][2]['reason'] === 'the applications\' base URIs overlap; x' && $apps['apps'][0]['root'] === '/home/usera/api',
+    'apps status: served applications with type and root, a site on Apache with its reason (PHP-FPM reasons are not application reasons)');
+[$code, $stdout] = $run($appsApp, ['apps', 'status', '--user=userb', '--format=json']);
+check($code === 0 && count(json_decode($stdout, true)['apps']) === 1 && json_decode($stdout, true)['apps'][0]['domain'] === 'b.test', 'apps status --user shows that account only');
+foreach ([['--user=Bad Name'], ['--user'], ['extra']] as $bad) {
+    [$code, $stdout] = $run($appsApp, ['apps', 'status', ...$bad]);
+    check($code === 64 && $stdout === '', 'apps status ' . $bad[0] . ': usage error');
+}
+[$code, $stdout] = $run(new Application([new Command\AppsStatusCommand($stranger)]), ['apps', 'status', '--format=json']);
+check($code === 1 && json_decode($stdout, true)['result'] === 'refused', 'apps status: root only');
 // http3 off / on (CMP-07, root): the per-domain switch writes the off list of the input, for a vhost of the active generation only.
 check(in_array('http3 off', array_map(static fn(Command $c): string => implode(' ', $c->words()), Application::defaultCommands()), true)
     && in_array('http3 on', array_map(static fn(Command $c): string => implode(' ', $c->words()), Application::defaultCommands()), true),

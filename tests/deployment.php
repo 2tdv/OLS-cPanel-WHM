@@ -607,7 +607,7 @@ final class FakeActivator implements ConfigurationActivator
     {
     }
 
-    public function activate(?string $expectedDigest = null): array
+    public function activate(?string $expectedDigest = null, ?array $expectedParts = null): array
     {
         $this->profileSeen = file_exists($this->host->profilePath);
         $this->olsStoppedBefore = !$this->host->olsRunning;
@@ -620,7 +620,9 @@ final class FakeActivator implements ConfigurationActivator
         $compiled = $this->compilation->compile($profile['hybrid_ports']);
         $files = OlsCpanel\Events\SourceDigest::referencedFiles($compiled, $this->host);
         if ($expectedDigest !== null && CutoverPlan::digest($compiled, $files) !== $expectedDigest) {
-            throw new ReconcileRefused('the compiled configuration or a file it references differs from the approved plan');
+            $differences = $expectedParts === null ? [] : CutoverPlan::differences($expectedParts, CutoverPlan::parts($compiled, $files));
+            throw new ReconcileRefused('the compiled configuration or a file it references differs from the approved plan'
+                . ($differences === [] ? '' : ': ' . CutoverPlan::describe($differences)), array_slice($differences, 0, CutoverPlan::DIFFERENCE_LIMIT));
         }
         if ($this->failWith !== null) {
             return ['action' => $this->failWith, 'reason' => 'health failed'];
@@ -1125,9 +1127,9 @@ check($code === 1 && str_contains($out['error'], '--yes') && file_exists($w['sta
 // ---- hooks ------------------------------------------------------------------------------------------------------
 $w = world();
 [$code, $out] = cli($w, ['hooks', 'verify']);
-check($code === 1 && $out['result'] === 'mismatch' && count($out['missing']) === count(Hooks::EVENTS), 'hooks verify: nothing registered');
+check($code === 1 && $out['result'] === 'mismatch' && count($out['missing']) === count(Hooks::EVENTS) + count(Hooks::PRE_EVENTS), 'hooks verify: nothing registered');
 [$code, $out] = cli($w, ['hooks', 'install']);
-check($code === 0 && $out['ok'] && $out['added'] === count(Hooks::EVENTS), 'hooks install');
+check($code === 0 && $out['ok'] && $out['added'] === count(Hooks::EVENTS) + count(Hooks::PRE_EVENTS), 'hooks install');
 $adds = array_filter($w['host']->calls, static fn(array $c): bool => $c[0] === 'hook-add');
 $first = array_values($adds)[0][1];
 check($first === [Hooks::MANAGE, 'add', 'script', Hooks::ENTRY, '--manual', '--category=Whostmgr', '--event=Accounts::Create', '--stage=post'],
@@ -1141,7 +1143,11 @@ check(in_array([Hooks::MANAGE, 'add', 'script', Hooks::ENTRY, '--manual', '--cat
     'RV-65: the shell change hook (Whostmgr Accounts::set_shell) is registered on stage post without escalated privileges');
 [$code, $out] = cli($w, ['hooks', 'install']);
 check($code === 0 && $out['added'] === 0, 'hooks install is idempotent');
-array_pop($w['host']->hooks);
+check(in_array([Hooks::MANAGE, 'add', 'script', Hooks::ENTRY, '--manual', '--category=Whostmgr', '--event=Accounts::suspendacct', '--stage=pre'],
+    array_column($adds, 1), true) && in_array([Hooks::MANAGE, 'add', 'script', Hooks::ENTRY, '--manual', '--category=Whostmgr',
+    '--event=Accounts::Remove', '--stage=pre'], array_column($adds, 1), true) && Hooks::PRE_EVENTS === [['Whostmgr', 'Accounts::suspendacct'],
+    ['Whostmgr', 'Accounts::Remove']], 'RV-67: the suspension and the removal are also registered on stage pre, without escalated privileges');
+$w['host']->hooks = array_values(array_filter($w['host']->hooks, static fn(array $h): bool => $h['event'] !== 'ChangePasswd'));
 $w['host']->hooks[] = ['category' => 'Whostmgr', 'event' => 'Accounts::Create', 'stage' => 'pre', 'hook' => Hooks::ENTRY, 'escalateprivs' => '0'];
 foreach ($w['host']->hooks as $i => $hook) {
     if ($hook['event'] === 'UAPI::SSL::install_ssl') {
@@ -1580,6 +1586,38 @@ $w['host']->during['hook-add'] = function () use ($w): void {
 check($code === 1 && $out['result'] === 'failed' && str_contains($out['error'], 'differs from the approved plan')
     && $w['activator']->expected === json_decode((string) file_get_contents($w['state'] . "/plans/$id.json"), true)['compile_sha256']
     && $out['recovery']['recovered'] && restored($w), 'a compile changed during the cutover is never activated; the host returns to Apache');
+// RV-45: the refusal names what differs, in the error and in the JSON.
+check(str_contains($out['error'], 'server configuration (httpd_config) differs') && $out['differences'] === ['server configuration (httpd_config) differs'],
+    'a refused activation names the part that differs, in the error and in the JSON output');
+[$w, $id] = $certWorld();
+$w['host']->during['hook-add'] = function () use ($w, $cert): void {
+    $w['host']->files[$cert]['content'] = "certificate 2\n";
+};
+// (the step before the hooks rechecked the digest already; here the file changes after the recheck)
+[$code, $out] = cli($w, ['install', '--cutover', "--plan=$id", '--yes']);
+check($code === 1 && $out['result'] === 'failed' && in_array("file $cert: content differs", $out['differences'] ?? [], true)
+    && str_contains($out['error'], "file $cert: content differs"), 'a referenced file that changed is named in the refusal');
+// Bounded: the first 20 differences and a count.
+$many = [];
+for ($i = 0; $i < 45; $i++) {
+    $many["v$i.test"] = hash('sha256', "$i");
+}
+$list = CutoverPlan::differences(['config' => 'a', 'vhconf' => [], 'files' => []], ['config' => 'a', 'vhconf' => $many, 'files' => []]);
+$text = CutoverPlan::describe($list);
+check(count($list) === 45 && str_contains($text, 'and 25 more') && str_contains($text, '(45 in all)') && !str_contains($text, 'v30.test'),
+    'a long list of differences is bounded to the first 20 and a count');
+// RV-45: a one-time preparation step (setup, OPcache, the PHP environment) changes what the compile reads: the plan's digest is
+// taken after them, so the cutover activates.
+[$w] = [world()];
+$w['host']->during['adopt-main-config'] = function () use ($w): void {
+    $w['compilation']->config = "server config after the one-time steps\n";
+};
+[$code, $out] = cli($w, ['install', '--prepare', '--native']);
+$id = $out['plan'];
+check($code === 0 && $out['plan_digest'] === 'refreshed', 'the preparation refreshes the plan digest after its one-time steps');
+$w['host']->during = [];
+[$code, $out] = cli($w, ['install', '--cutover', "--plan=$id", '--yes']);
+check($code === 0 && $out['result'] === 'cut_over', 'a preparation whose one-time step changed an input yields a plan that activates');
 [$w, $id] = prepared();
 $path = $w['state'] . "/plans/$id.json";
 $old = json_decode((string) file_get_contents($path), true);

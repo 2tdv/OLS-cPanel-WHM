@@ -181,6 +181,8 @@ final class ServerCompiler
         $limits ??= PhpLimits::BUILTIN;
         $user = $v['user'];
         $name = $v['name'];
+        // RV-44: a vhost whose names are all technical domains gets the template's 428 page.
+        $technical = CpanelSurface::isTechnical([(string) $name, ...array_map('strval', $v['aliases'] ?? [])]);
         $handlers = implode("\n", array_map(static fn(string $s): string => "    add                  lsapi:$user-php $s",
             $this->fpm->suffixes($pool)));
         return "docRoot                  {$v['docroot']}/\nvhDomain                 $name\n"
@@ -211,12 +213,12 @@ final class ServerCompiler
             . "scripthandler {\n$handlers\n}\n"
             . "rewrite {\n    enable               1\n    autoLoadHtaccess     0\n" . $this->surface->guardMap() . "    rules                <<<END_rules\n"
             . ($suspended ? $this->surface->suspensionRules($missing) : '') . $this->cache->vhostRules($v, $suspended)
-            . $this->surface->rewriteRules([], true, (bool) ($v['ssl_redirect'] ?? false), $name) . "END_rules\n}\n"
-            . $this->surface->contexts($missing, $unsetHeaders) . $this->surface->accessLogs($name) . "\n"
+            . $this->surface->rewriteRules([], true, (bool) ($v['ssl_redirect'] ?? false), $name, $technical) . "END_rules\n}\n"
+            . $this->surface->contexts($missing, $unsetHeaders, $technical) . $this->surface->accessLogs($name) . "\n"
             . $this->fpm->overrideBlock($this->fpm->translate($pool, $constants)) . $access
             . ($tls !== null ? "vhssl {\n    keyFile              $tls\n    certFile             $tls\n    certChain            1\n"
                 . ($http3 ? '' : "    enableQuic           0\n") . "}\n" : '')
-            . $this->cache->vhostBlock($v, $suspended);
+            . $this->cache->vhostBlock($v, $suspended) . AppServers::render($v['apps'] ?? []);
     }
 
     /** Static MIME types and their browser lifetime (RV-49), in OLS's expiresByType form. */

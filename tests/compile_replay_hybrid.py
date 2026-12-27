@@ -111,6 +111,10 @@ for scenario in scenarios.values():
         assert "vhssl" not in plain and "apache-https-" not in plain and "apache-http-" + name not in secure
         config = scenario["compiled"]["config"]
         assert f"virtualHost tls.{name} {{" in config and f"map                  tls.{name} {name}" in config
+        # RV-77/RV-74: no backend connection is kept for a second request (several names per vhost share the pool).
+        for kind in ("http", "https"):
+            block = config.split(f"extProcessor apache-{kind}-{name} {{\n", 1)[1].split("}\n", 1)[0]
+            assert "    persistConn          0\n" in block, block
 lscache = scenarios["lscache-plugin"]
 A = "olstest1.example.test"
 assert lscache["summary"]["hybrid_vhosts"] == [B] and lscache["summary"]["htaccess_blockers"][A] == []

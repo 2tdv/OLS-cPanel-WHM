@@ -429,7 +429,7 @@ await test('fixture transport follows the gateway rules', async () => {
   assert.equal(engine.serverEngine(after), 'ols')
   assert.equal((await client.get('metrics')).status, 'ok')
   const cp = api.createClient('index.live.php', send)
-  for (const name of ['status', 'sites', 'htaccess', 'cache', 'php', 'objcache', 'history']) await cp.get(name)
+  for (const name of ['status', 'sites', 'htaccess', 'cache', 'php', 'objcache', 'apps', 'history']) await cp.get(name)
   await assert.rejects(cp.act('ols.sync', { scope: 'server', digest: 'f'.repeat(64) }), e => e.code === 'UNKNOWN_ACTION')
   const denied = api.createClient('index.live.php', fixtures.createFixtureSend('unauthorized', { latency: 0 }))
   await assert.rejects(denied.get('sites'), e => e.code === 'FEATURE_DISABLED' && e.unauthorized)
@@ -607,6 +607,21 @@ await test('login guard: read, strict switch with the gateway rules, off ends ev
     assert.equal(refused.status, 400, bad)
     assert.equal(refused.body.error.code, 'BAD_BODY', bad)
   }
+})
+
+await test('applications: read-only in both plugins, nothing is taken from the request', async () => {
+  const send = fixtures.createFixtureSend('default', { latency: 0 })
+  const whm = await api.createClient('index.cgi', send).get('apps')
+  assert.deepEqual(whm.apps.map(a => [a.domain, a.uri, a.type, a.served]),
+    [['api.fixture-domain.test', '/node', 'nodejs', true], ['api.fixture-domain.test', '/py', 'python', true],
+      ['shop.fixture-domain.test', null, null, false], ['blog.fixture-domain.test', '/rb', 'ruby', true]])
+  assert.equal(whm.apps[2].reason, "the site's .htaccess rewrite rules would apply to the application's URIs")
+  await assert.rejects(api.createClient('index.cgi', send).get('apps', { account: 'legacy' }), e => e.code === 'BAD_QUERY')
+  const own = await api.createClient('index.live.php', send).get('apps')
+  assert.equal(own.apps.length, 3)
+  assert.ok(own.apps.every(a => !('user' in a)))
+  const post = await send({ method: 'POST', url: 'index.cgi?action=apps', headers: { 'X-OLS-cPanel-Request': '1' }, body: '{}' })
+  assert.ok(post.status >= 400)
 })
 
 await test('HTTP/3 per domain: read, strict switch with the gateway rules, a stale name can only be removed', async () => {
@@ -948,6 +963,17 @@ const EXPECT = {
     empty: [/No site is served yet/],
     unauthorized: [/not allowed to see this view/],
     error: [/Could not load this view/],
+  },
+  'src/whm/views/AppsView.vue': {
+    default: [/Node\.js, Python and Ruby applications/, /Applications are changed, started and restarted by their owners/, { rows: 4 }],
+    empty: [/No Application Manager application was found/],
+    unauthorized: [/not allowed to see this view/],
+    error: [/Could not load this view/],
+  },
+  'src/cpanel/views/AppsView.vue': {
+    default: [/My applications/, /use Application Manager/, /Go to the cPanel home page/, { rows: 3 }],
+    empty: [/This account has no Application Manager applications/],
+    unauthorized: [/not allowed to see this view/, /not enabled for your account/],
   },
   'src/whm/views/ActivityView.vue': {
     default: [/Search activity/, /7 in total/, /Kind of activity/, /Result/, { rows: 7 }],

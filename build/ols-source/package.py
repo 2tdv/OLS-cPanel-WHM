@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.request
 from datetime import datetime, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -49,6 +50,8 @@ def release_inputs_sha256(source):
         digest.update(f"{key}={source[key]}\n".encode())
     for name in source["patches"]:
         digest.update(f"patch {name} {patch_sha256(name)}\n".encode())
+    wsgi = source["wsgi_lsapi"]
+    digest.update(f"wsgi-lsapi {wsgi['version']} {wsgi['sha256']} {wsgi['python']}\n".encode())
     for name in source["third_party_patches"]:
         digest.update(f"third-party {name} {sha256(HERE / 'third-party-patches' / name)}\n".encode())
     for name in RELEASE_INPUTS:
@@ -61,6 +64,33 @@ def release(source):
         raise SystemExit("Packaging inputs changed: bump product_release and record release_inputs_sha256 "
                          f"{release_inputs_sha256(source)} in source.json")
     return f"1.olscp{source['product_release']}"
+
+def wsgi_lsapi(source, dest, stage):
+    """Build lswsgi (the LiteSpeed WSGI starter, a program linked to libpython) from the pinned wsgi-lsapi archive inside the
+    pinned builder image, against the EL9 system Python (python3-devel). The archive is cached under artifacts/ and refused
+    unless it matches the recorded sha256."""
+    pin = source["wsgi_lsapi"]
+    cache = HERE.parents[1] / "artifacts/ols-wsgi-lsapi"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / pathlib.PurePosixPath(pin["url"]).name
+    if not archive.exists():
+        with urllib.request.urlopen(pin["url"], timeout=120) as reply:
+            archive.write_bytes(reply.read())
+    if sha256(archive) != pin["sha256"]:
+        raise SystemExit(f"{archive} does not match the pinned sha256 {pin['sha256']}")
+    stage = stage / "wsgi-lsapi"
+    stage.mkdir()
+    shutil.copy2(archive, stage / archive.name)
+    script = ("set -eu; dnf -y -q install gcc make python3-devel >/dev/null; mkdir /tmp/w; cd /tmp/w; "
+              f"tar -xzf /w/{archive.name}; cd wsgi-lsapi-{pin['version']}; /usr/bin/{pin['python']} configure.py >/dev/null; "
+              "make -s lswsgi >/dev/null; install -m 0755 lswsgi /w/lswsgi")
+    result = subprocess.run(["podman", "run", "--rm", "-v", f"{stage}:/w", source["builder_image"], "/bin/sh", "-c", script],
+                            env=ENV, stdin=subprocess.DEVNULL)
+    built = stage / "lswsgi"
+    if result.returncode != 0 or not built.exists():
+        raise SystemExit("lswsgi did not build")
+    shutil.copy2(built, dest)
+    os.chmod(dest, 0o755)
 
 def main():
     work = pathlib.Path(sys.argv[1]).resolve()
@@ -90,6 +120,12 @@ def main():
     for name in ["GPL.txt", "VERSION"]:
         shutil.copy2(dist / name, root / name)
     shutil.copy2(dist / "conf/mime.properties", root / "conf/mime.properties")
+    # Application starters for the appserver contexts of cPanel Application Manager apps (CMP-01).
+    (root / "fcgi-bin").mkdir()
+    for name in ["lsnode.js", "lsnodesm.js", "RackRunner.rb"]:
+        shutil.copy2(dist / "fcgi-bin" / name, root / "fcgi-bin" / name)
+        os.chmod(root / "fcgi-bin" / name, 0o755)
+    wsgi_lsapi(current, root / "fcgi-bin/lswsgi", pkg)
     shutil.copy2(HERE.parent / "vm-qualification/ols-lab/admin_config.conf", root / "admin/conf/admin_config.conf")
     unit = pkg / "payload/usr/lib/systemd/system"
     unit.mkdir(parents=True)

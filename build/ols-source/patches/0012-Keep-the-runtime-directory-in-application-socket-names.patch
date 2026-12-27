@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 00:20:00 +0000
+Subject: [PATCH] Keep the runtime directory in application socket names
+
+buildUdsSocket() names the socket of an automatically started application
+(Node.js, Python, Ruby appserver contexts) "uds:/" DEFAULT_TMP_DIR
+"/<vhost>:<app>.sock" and then replaces every slash after a fixed offset of
+18 with an underscore. 18 is the length of "uds://tmp/lshttpd/", the
+prefix of the default build; with any other DEFAULT_TMP_DIR the slashes of
+the directory itself are replaced too, the socket and its pid file land in
+an unwritable parent ("/run/ols-cpanel_lshttpd_..."), and the application
+never starts (503). Start at the length of the actual prefix. With the
+default directory the offset is still 18, so nothing changes there.
+---
+ src/http/httpvhost.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/http/httpvhost.cpp b/src/http/httpvhost.cpp
+--- a/src/http/httpvhost.cpp
++++ b/src/http/httpvhost.cpp
+@@ -1612,7 +1612,9 @@
+     p += app_name_len;
+     memcpy(p, ".sock", 6);
+     p += 5;
+-    for (char *p1 = &buf[18]; *p1; ++p1)
++    // Only the vhost and application names: the prefix holds the configured runtime directory,
++    // whose length is not fixed, and its slashes must stay.
++    for (char *p1 = &buf[prefix_len]; *p1; ++p1)
+     {
+         if (*p1 == '/')
+             *p1 = '_';
+-- 
+2.43.0
+

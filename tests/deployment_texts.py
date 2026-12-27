@@ -188,9 +188,13 @@ hooks = json.loads(php[-1]["text"])
 assert set(hooks["restricting"]) == ols_events.RESTRICTING
 assert hooks["objcache_events"] == ols_events.OBJCACHE_EVENTS
 assert hooks["trust_events"] == ols_events.TRUST_EVENTS
-events = {(h["category"], h["event"]): h for h in hooks["events"]}
+post_rows = [h for h in hooks["events"] if h["stage"] == "post"]
+pre_rows = [h for h in hooks["events"] if h["stage"] == "pre"]
+events = {(h["category"], h["event"]): h for h in post_rows}
 assert set(events) == set(ols_events.EVENTS)
-assert len(events) == len(hooks["events"]), "duplicate hook registration"
+assert len(events) == len(post_rows), "duplicate hook registration"
+assert [(h["category"], h["event"]) for h in pre_rows] == ols_events.PRE_EVENTS and all(h["escalateprivs"] == "0" for h in pre_rows)
+assert len(post_rows) + len(pre_rows) == len(hooks["events"]), "a registration on another stage"
 assert {e for _, e in events} >= ols_events.RESTRICTING
 for category, event, escalate in ols_reconcile_probe.HOOKS:
     assert (category, event) in events and events[(category, event)]["escalateprivs"] == ("1" if escalate else "0"), event

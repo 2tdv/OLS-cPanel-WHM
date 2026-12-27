@@ -37,9 +37,10 @@ pub const STATE: &str = "/var/lib/ols-cpanel";
 pub const BINARY: &str = "/usr/local/lsws/bin/openlitespeed";
 pub const MARKER_URL: &str = "http://127.0.0.1:8097/generation";
 pub const CRASH_POINTS: [&str; 3] = ["intent", "switched", "reloaded"];
-pub const FINAL: [&str; 8] = [
+pub const FINAL: [&str; 9] = [
     "committed",
     "rolled_back",
+    "rollback_unverified",
     "aborted",
     "rollback_failed",
     "failed_no_previous",
@@ -954,10 +955,25 @@ impl<R: Runtime> Activator<R> {
         };
         self.switch(&target)?;
         self.reload();
-        let ok = self.wait_for(&target, 20.0) && {
+        let served = self.wait_for(&target, 20.0);
+        let failing = if served {
             let targets = self.health_targets(&target).ok_or_else(|| Error::Fatal(format!("{target}: health.json vanished")))?;
-            self.vhost_health(&target, &targets, 20.0)?.is_empty()
+            self.vhost_health(&target, &targets, 20.0)?
+        } else {
+            Vec::new()
         };
+        let ok = served && failing.is_empty();
+        // The restored generation is fresh (compiled with the current restrictions), so serving it can revive no
+        // right; stopping only turns a slow host into an outage (lab 2026-12-27: health checks timed out while the
+        // host was saturated, both generations counted as failed and OLS was stopped). Only a definite failure (a
+        // wrong answer, or the marker of another generation) stops it; timeouts, the spent deadline, or a running
+        // OLS whose marker could not be read leave it serving, and the reconciler retries.
+        let slow = |f: &Value| matches!(f.get("got").and_then(Value::as_str), Some("error: timeout") | Some(DEADLINE_EXCEEDED));
+        let inconclusive = if served { failing.iter().all(slow) } else { self.served().is_none() && self.ols_running() };
+        if !ok && inconclusive {
+            self.journal(tx, vec![("state", json!("rollback_unverified")), ("restored", json!(target)), ("rollback_failing", json!(failing))])?;
+            return Ok(as_map(json!({"result": "rollback_unverified", "generation": target})));
+        }
         if !ok {
             let stopped = self.stop_serving(); // neither the new nor the previous generation serves correctly
             self.journal(tx, vec![("state", json!("rollback_failed")), ("restored", json!(target)), ("stopped", json!(stopped))])?;

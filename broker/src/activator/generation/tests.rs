@@ -268,10 +268,26 @@ fn rollback_outcomes() {
     let out = a.rollback(&mut record).unwrap();
     assert_eq!(Value::Object(out), json!({"result": "rolled_back", "generation": "g1"}));
     assert_eq!(a.pointer().as_deref(), Some("g1"));
-    // ... and one that does not answer: rollback_failed and stopped.
+    // ... and one that answers wrongly: rollback_failed and stopped.
     a.rt.healthy.set(false);
     let out = a.rollback(&mut record).unwrap();
     assert_eq!(Value::Object(out), json!({"result": "rollback_failed", "generation": "g1", "stopped": true}));
+
+    // A fresh previous generation that serves but whose health checks only time out (a saturated host): it keeps
+    // serving, unverified, and nothing is stopped (lab 2026-12-27).
+    let (_t, a) = fixture(Mock::running(Some("g2")));
+    for gen in ["g1", "g2"] {
+        generation(&a, gen, Some(0), &["site"]);
+        bind(&a, gen);
+    }
+    *a.rt.after_reload.borrow_mut() = Some("g1".into());
+    a.rt.slow_health.set(true);
+    let mut record = json!({"id": "t3", "seq": 3, "new": "g2", "previous": "g1"}).as_object().unwrap().clone();
+    let out = a.rollback(&mut record).unwrap();
+    assert_eq!(Value::Object(out), json!({"result": "rollback_unverified", "generation": "g1"}));
+    assert!(!a.rt.calls().contains(&"stop".to_string()), "{:?}", a.rt.calls());
+    assert_eq!(a.pointer().as_deref(), Some("g1"));
+    assert_eq!(journal_record(&a, "t3")["state"], json!("rollback_unverified"));
 }
 
 #[test]

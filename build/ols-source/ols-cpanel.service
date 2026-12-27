@@ -3,8 +3,10 @@
 Description=OpenLiteSpeed for OLS-cPanel
 After=network-online.target remote-fs.target nss-lookup.target ols-cpanel-logs.service
 Wants=network-online.target
-# cPanel log accounting (domlogs) is written through the root log shipper's FIFOs.
-Requires=ols-cpanel-logs.service
+# cPanel log accounting (domlogs) is written through the root log shipper's FIFOs. Wants=, not Requires=: with Requires=
+# systemd passed every restart of the shipper on to the web server (cPanel restarts the shipper after library updates), which
+# closed ports 80 and 443 for up to 13 s (RV-79). The shipper keeps its FIFOs across its own restarts (RuntimeDirectoryPreserve).
+Wants=ols-cpanel-logs.service
 ConditionPathExists=/usr/local/lsws/conf/httpd_config.conf
 
 [Service]

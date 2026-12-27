@@ -327,6 +327,71 @@ pub fn tenant_sites(config: &Config, summaries: &Summaries, user: &str) -> Reply
               "engine_source": engine_source(&summary), "sites": sites}))
 }
 
+/// The reasons of a vhost kept on Apache that are about its applications start with this (ApplicationReport.php).
+const APP_REASON_PREFIX: &str = "Passenger application: ";
+
+fn app_type(kind: &str) -> Value {
+    match kind {
+        "node" => json!("nodejs"),
+        "wsgi" => json!("python"),
+        "rack" => json!("ruby"),
+        _ => Value::Null,
+    }
+}
+
+/// The Application Manager applications of a summary (`apps`: served natively, uri/type/root; `hybrid_reasons`: the vhosts
+/// kept on Apache because of an application, one row without a base URI), sorted by account, domain and base URI; the same
+/// rows as src/Ols/Compiler/ApplicationReport.php. `user` limits them to one account.
+pub fn app_rows(summary: &Summary, user: Option<&str>) -> Vec<Value> {
+    let owner = |name: &str| summary.vhost(name).and_then(|v| v.get("user")).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut rows: Vec<(String, String, String, Value)> = Vec::new();
+    if let Some(apps) = summary.value.get("apps").and_then(Value::as_object) {
+        for (name, list) in apps {
+            for app in list.as_array().into_iter().flatten() {
+                let Some(uri) = app.get("uri").and_then(Value::as_str) else { continue };
+                let who = owner(name.as_str());
+                let root = app.get("root").filter(|r| r.is_string()).cloned().unwrap_or(Value::Null);
+                let kind = app_type(app.get("type").and_then(Value::as_str).unwrap_or(""));
+                rows.push((who.clone(), name.clone(), uri.to_string(),
+                           json!({"user": who, "domain": name, "uri": uri, "type": kind, "root": root, "served": true, "reason": null})));
+            }
+        }
+    }
+    if let Some(reasons) = summary.value.get("hybrid_reasons").and_then(Value::as_object) {
+        for (name, list) in reasons {
+            let mine: Vec<&str> = list.as_array().into_iter().flatten().filter_map(Value::as_str)
+                .filter_map(|r| r.strip_prefix(APP_REASON_PREFIX)).collect();
+            if !mine.is_empty() {
+                let who = owner(name.as_str());
+                rows.push((who.clone(), name.clone(), String::new(),
+                           json!({"user": who, "domain": name, "uri": null, "type": null, "root": null, "served": false, "reason": mine.join("; ")})));
+            }
+        }
+    }
+    rows.retain(|(who, _, _, _)| user.map_or(true, |u| who == u));
+    rows.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    rows.into_iter().map(|(_, _, _, row)| row).collect()
+}
+
+/// `admin.apps`: every account's applications and whether OpenLiteSpeed serves them (read from the summary only).
+pub fn admin_apps(config: &Config, summaries: &Summaries) -> Reply {
+    let summary = summaries.current(&config.state);
+    let apps = summary.as_ref().map_or_else(Vec::new, |s| app_rows(s, None));
+    Ok(json!({"observed_at": now(), "engine_source": engine_source(&summary), "apps": apps}))
+}
+
+/// `tenant.apps`: the caller's own applications only (`user` comes from SO_PEERCRED; no argument is taken from the request).
+pub fn tenant_apps(config: &Config, summaries: &Summaries, user: &str) -> Reply {
+    let summary = summaries.current(&config.state);
+    let apps: Vec<Value> = summary.as_ref().map_or_else(Vec::new, |s| app_rows(s, Some(user))).into_iter().map(|mut row| {
+        if let Some(object) = row.as_object_mut() {
+            object.remove("user");
+        }
+        row
+    }).collect();
+    Ok(json!({"user": user, "observed_at": now(), "engine_source": engine_source(&summary), "apps": apps}))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -625,5 +690,35 @@ new.b.test: olscpb==root==sub==b.test==/home/olscpb/new==1.2.3.4:80==1.2.3.4:443
         assert_eq!(b["sites"][0]["tls"], json!({"present": true, "not_after": null}));
         assert_eq!(b["sites"].as_array().unwrap().len(), 2);
         assert_eq!(tenant_sites(&f.config, &summaries, "nobody").unwrap()["sites"], json!([]));
+    }
+
+    #[test]
+    fn applications_are_listed_and_a_tenant_sees_only_its_own() {
+        let f = fixture();
+        let summaries = Summaries::default();
+        assert_eq!(admin_apps(&f.config, &summaries).unwrap()["apps"], json!([]));
+        let mut s = summary_json();
+        s["apps"] = json!({
+            "a.test": [{"uri": "/py", "type": "wsgi", "root": "/home/olscpa/py", "startup": "passenger_wsgi.py", "binary": "/usr/bin/python3", "mode": "production"},
+                       {"uri": "/api", "type": "node", "root": "/home/olscpa/api", "startup": "app.js", "binary": "/usr/bin/node", "mode": "production"}],
+            "b.test": [{"uri": "/rb", "type": "rack", "root": "/home/olscpb/rb", "startup": "config.ru", "binary": "/usr/bin/ruby", "mode": "development"}],
+        });
+        s["hybrid_reasons"] = json!({"shop.a.test": ["Passenger application: the applications' base URIs overlap", "PHP-FPM pool unreadable"],
+                                     "addon.a.test": ["PHP-FPM pool unreadable"]});
+        activate(&f.config, "r20261022120000-a1b2c3", &s);
+        let all = admin_apps(&f.config, &summaries).unwrap();
+        let rows = all["apps"].as_array().unwrap();
+        assert_eq!(rows.iter().map(|r| (r["user"].as_str().unwrap(), r["domain"].as_str().unwrap(), r["uri"].as_str())).collect::<Vec<_>>(),
+                   [("olscpa", "a.test", Some("/api")), ("olscpa", "a.test", Some("/py")), ("olscpa", "shop.a.test", None), ("olscpb", "b.test", Some("/rb"))]);
+        assert_eq!((rows[0]["type"].as_str(), rows[1]["type"].as_str(), rows[3]["type"].as_str()), (Some("nodejs"), Some("python"), Some("ruby")));
+        assert_eq!(rows[2]["served"], json!(false));
+        assert_eq!(rows[2]["reason"], json!("the applications' base URIs overlap"));
+        assert_eq!(rows[0]["root"], json!("/home/olscpa/api"));
+        let mine = tenant_apps(&f.config, &summaries, "olscpb").unwrap();
+        assert_eq!(mine["apps"].as_array().unwrap().len(), 1);
+        assert_eq!(mine["apps"][0]["domain"], json!("b.test"));
+        assert!(mine["apps"][0].get("user").is_none());
+        assert!(!mine.to_string().contains("olscpa"));
+        assert_eq!(tenant_apps(&f.config, &summaries, "nobody").unwrap()["apps"], json!([]));
     }
 }

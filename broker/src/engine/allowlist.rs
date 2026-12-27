@@ -12,6 +12,9 @@ use std::collections::HashSet;
 pub const CONSTANTS_CODE: &str =
     r#"echo json_encode(array_filter(get_defined_constants(true)["Core"], fn($k) => str_starts_with($k, "E_"), ARRAY_FILTER_USE_KEY));"#;
 
+/// The Rack starter's gems (AppServers::RUBY_CHECK), byte for byte.
+pub const RUBY_CHECK: &str = r#"require "rack"; require "lsapi""#;
+
 /// The metadata line of the source digest commands (RV-48): type, inode, size, mtime, ctime, path; NUL-terminated.
 const STAT: &str = "%y %i %s %T@ %C@ %p\\0";
 
@@ -73,7 +76,8 @@ pub const RULES: &[Rule] = &[
         argv: &[
             Is("/usr/bin/test"),
             OneOf(&["-e", "-f", "-d"]),
-            Below(&["/var/cpanel/suspended/", "/var/cpanel/ssl/", HOME, "/usr/local/cpanel/", "/usr/local/bandmin/", "/var/www/html/"]),
+            Below(&["/var/cpanel/suspended/", "/var/cpanel/ssl/", HOME, "/usr/local/cpanel/", "/usr/local/bandmin/", "/var/www/html/",
+                    "/usr/local/lsws/fcgi-bin/"]),
         ],
     },
     Rule { name: "runuser-cat-htaccess", argv: &[RUNUSER[0], RUNUSER[1], RUNUSER[2], RUNUSER[3], CAT, InHome(Some(".htaccess"))] },
@@ -96,6 +100,44 @@ pub const RULES: &[Rule] = &[
             Is("-readable"), Is("-printf"), Is("%u\\0"),
         ],
     },
+    // CMP-01: cPanel Application Manager applications (Passenger). The Apache includes that mention Passenger are listed and read
+    // (root-owned files of cPanel); the application's own files are examined as the tenant, without following a symbolic link
+    // (prints the owner's name when the path is a readable regular file or directory of the tenant); the interpreters and
+    // OpenLiteSpeed's starters are only tested, lswsgi is read to see which Python it is built for, and a Ruby that can load
+    // the two gems the Rack starter needs is checked as the tenant with one fixed expression.
+    Rule {
+        name: "grep-passenger-includes",
+        argv: &[Is("/usr/bin/grep"), Is("-r"), Is("-I"), Is("-l"), Is("-i"), Is("-Z"), Is("-e"), Is("passenger"), Is("--"),
+                Is("/etc/apache2/conf.d/userdata")],
+    },
+    Rule { name: "cat-passenger-include", argv: &[CAT, Components("/etc/apache2/conf.d/userdata/")] },
+    Rule { name: "cat-lswsgi", argv: &[CAT, Is("/usr/local/lsws/fcgi-bin/lswsgi")] },
+    Rule {
+        name: "runuser-find-app",
+        argv: &[
+            RUNUSER[0], RUNUSER[1], RUNUSER[2], RUNUSER[3],
+            Is("/usr/bin/find"), Is("-P"), InHome(None), Is("-maxdepth"), Is("0"), Is("-type"), OneOf(&["d", "f"]),
+            Is("-readable"), Is("-printf"), Is("%u\\0"),
+        ],
+    },
+    // The account's cPanel logs directory, where an application's stderr goes (CMP-01): it must be writable by the account.
+    Rule {
+        name: "runuser-find-app-logs",
+        argv: &[
+            RUNUSER[0], RUNUSER[1], RUNUSER[2], RUNUSER[3],
+            Is("/usr/bin/find"), Is("-P"), InHome(Some("logs")), Is("-maxdepth"), Is("0"), Is("-type"), Is("d"),
+            Is("-readable"), Is("-writable"), Is("-printf"), Is("%u\\0"),
+        ],
+    },
+    Rule {
+        name: "test-app-interpreter",
+        argv: &[Is("/usr/bin/test"), Is("-x"), Below(&["/opt/cpanel/", "/opt/alt/", "/usr/bin/", "/usr/local/bin/"])],
+    },
+    Rule {
+        name: "runuser-ruby-gems",
+        argv: &[RUNUSER[0], RUNUSER[1], RUNUSER[2], RUNUSER[3], Below(&["/opt/cpanel/", "/usr/bin/", "/usr/local/bin/"]), Is("-e"),
+                Is(RUBY_CHECK)],
+    },
     Rule { name: "php-constants", argv: &[Template("/opt/cpanel/{version}/root/usr/bin/php"), Is("-n"), Is("-r"), Is(CONSTANTS_CODE)] },
     Rule { name: "hostname", argv: &[Is("/usr/bin/hostname"), Is("-f")] },
     // The modules Apache has loaded: they decide every <IfModule> of a tenant's .htaccess (RV-46). Fixed and read-only.
@@ -117,7 +159,8 @@ pub const RULES: &[Rule] = &[
             Is("/usr/bin/find"), Is("-L"), Is("/etc/userdatadomains"), Is("/etc/trueuserdomains"), Is("/var/cpanel/users"),
             Is("/var/cpanel/userdata"), Is("/var/cpanel/suspended"), Is("/var/cpanel/ssl/apache_tls"), Is("/etc/cpanel/ea4/php.conf"),
             Is("/etc/apache2/conf/httpd.conf"), Is("/etc/apache2/conf.modules.d"), Is("/etc/apache2/conf.d/modsec2.conf"),
-            Is("/etc/apache2/conf.d/modsec"), Is("/etc/apache2/conf.d/modsec_vendor_configs"), Is("-printf"), Is(STAT),
+            Is("/etc/apache2/conf.d/modsec"), Is("/etc/apache2/conf.d/modsec_vendor_configs"), Is("/etc/apache2/conf.d/userdata"),
+            Is("-printf"), Is(STAT),
         ],
     },
     // The EasyApache PHP trees: pools, the PHP binary the E_* constants come from and the lsphp binary (depth 5 at most).
@@ -372,6 +415,28 @@ mod tests {
         }
     }
 
+    /// Every command the compiler issues for Application Manager applications (all accepted scenarios of tests/compile_replay_apps.py,
+    /// which keeps the fixture current) is accepted; one of them is the application logs probe with -writable.
+    #[test]
+    fn recorded_app_compiles_are_accepted() {
+        let path = format!("{}/../tests/Fixtures/lab-snapshot/compile-apps-argv.json", env!("CARGO_MANIFEST_DIR"));
+        let record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let known = accounts(&["olscpa", "olscpb"]);
+        let (mut accepted, mut writable) = (0, 0);
+        for call in record["calls"].as_array().unwrap() {
+            let items: Vec<String> = call["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+            if items[0] == "/usr/bin/curl" {
+                continue;
+            }
+            assert!(allowed(&items, &known).is_some(), "refused: {items:?}");
+            accepted += 1;
+            if items.iter().any(|a| a == "-writable") {
+                writable += 1;
+            }
+        }
+        assert!(accepted > 20 && writable >= 1, "{accepted} {writable}");
+    }
+
     #[test]
     fn one_home_policy() {
         for good in ["home", "home2", "home3", "home_ssd", "home-b", "homeB2", "home__"] {
@@ -417,7 +482,8 @@ mod tests {
             ("find-stat-cpanel", &["/usr/bin/find", "-L", "/etc/userdatadomains", "/etc/trueuserdomains", "/var/cpanel/users",
                                    "/var/cpanel/userdata", "/var/cpanel/suspended", "/var/cpanel/ssl/apache_tls", "/etc/cpanel/ea4/php.conf",
                                    "/etc/apache2/conf/httpd.conf", "/etc/apache2/conf.modules.d", "/etc/apache2/conf.d/modsec2.conf",
-                                   "/etc/apache2/conf.d/modsec", "/etc/apache2/conf.d/modsec_vendor_configs", "-printf", "%y %i %s %T@ %C@ %p\\0"]),
+                                   "/etc/apache2/conf.d/modsec", "/etc/apache2/conf.d/modsec_vendor_configs", "/etc/apache2/conf.d/userdata",
+                                   "-printf", "%y %i %s %T@ %C@ %p\\0"]),
             ("find-stat-php", &["/usr/bin/find", "-L", "/opt/cpanel", "-maxdepth", "5", "(", "-path", "/opt/cpanel/*/root/etc/php-fpm.d/*",
                                 "-o", "-path", "/opt/cpanel/*/root/usr/bin/*php", ")", "-printf", "%y %i %s %T@ %C@ %p\\0"]),
             ("runuser-find-htaccess-stat", &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-H", "/home2/olscpa/public_html",
@@ -445,6 +511,18 @@ mod tests {
             ("runuser-find-prepend", &["/usr/sbin/runuser", "-u", "olscpb", "--", "/usr/bin/find", "-P",
                                        "/home2/olscpb/wordfence-waf.php", "-maxdepth", "0", "-type", "f", "-readable",
                                        "-printf", "%u\\0"]),
+            ("grep-passenger-includes", &["/usr/bin/grep", "-r", "-I", "-l", "-i", "-Z", "-e", "passenger", "--", "/etc/apache2/conf.d/userdata"]),
+            ("cat-passenger-include", &["/usr/bin/cat", "/etc/apache2/conf.d/userdata/ssl/2_4/olscpa/blog.olstest1.example.test/app.conf"]),
+            ("cat-lswsgi", &["/usr/bin/cat", "/usr/local/lsws/fcgi-bin/lswsgi"]),
+            ("runuser-find-app", &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/apps/shop", "-maxdepth", "0",
+                                   "-type", "d", "-readable", "-printf", "%u\\0"]),
+            ("runuser-find-app", &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home2/olscpa/apps/shop/app.js",
+                                   "-maxdepth", "0", "-type", "f", "-readable", "-printf", "%u\\0"]),
+            ("runuser-find-app-logs", &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/logs",
+                                        "-maxdepth", "0", "-type", "d", "-readable", "-writable", "-printf", "%u\\0"]),
+            ("test-app-interpreter", &["/usr/bin/test", "-x", "/opt/cpanel/ea-nodejs20/bin/node"]),
+            ("test", &["/usr/bin/test", "-f", "/usr/local/lsws/fcgi-bin/lsnode.js"]),
+            ("runuser-ruby-gems", &["/usr/sbin/runuser", "-u", "olscpa", "--", "/opt/cpanel/ea-ruby27/root/usr/bin/ruby", "-e", RUBY_CHECK]),
             ("php-constants", &["/opt/cpanel/alt-php74/root/usr/bin/php", "-n", "-r", CONSTANTS_CODE]),
             ("hostname", &["/usr/bin/hostname", "-f"]),
             ("httpd-modules", &["/usr/sbin/httpd", "-M"]),
@@ -572,6 +650,30 @@ mod tests {
             &["/usr/bin/cat", "/etc/apache2/conf.d/modsec_vendor_configs/a b.conf"],
             &["/usr/bin/cat", "/etc/apache2/conf.d/modsec_vendor_configsX/a.conf"],
             &["/usr/bin/cat", "/etc/apache2/conf.d/modsec/other.conf"],
+            // CMP-01: the Passenger listing and includes, the tenant's application files, the interpreter and gem checks
+            &["/usr/bin/grep", "-r", "-I", "-l", "-i", "-Z", "-e", "passenger", "--", "/etc"],
+            &["/usr/bin/grep", "-r", "-I", "-l", "-i", "-Z", "-e", "password", "--", "/etc/apache2/conf.d/userdata"],
+            &["/usr/bin/grep", "-r", "-I", "-l", "-i", "-Z", "-e", "passenger", "--", "/etc/apache2/conf.d/userdata", "/etc/shadow"],
+            &["/usr/bin/cat", "/etc/apache2/conf.d/userdata/"],
+            &["/usr/bin/cat", "/etc/apache2/conf.d/userdata/std/2_4/../../../../shadow"],
+            &["/usr/bin/cat", "/etc/apache2/conf.d/userdata/std/2_4/olscpa//x.conf"],
+            &["/usr/bin/cat", "/etc/apache2/conf.d/userdata/.hidden"],
+            &["/usr/bin/cat", "/etc/apache2/conf.d/userdataX/x.conf"],
+            &["/usr/bin/cat", "/usr/local/lsws/fcgi-bin/lsnode.js"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpb/app", "-maxdepth", "0", "-type", "d", "-readable",
+              "-printf", "%u\\0"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/app", "-maxdepth", "1", "-type", "d", "-readable",
+              "-printf", "%u\\0"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/app", "-maxdepth", "0", "-type", "f", "-readable",
+              "-delete"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-L", "/home/olscpa/app", "-maxdepth", "0", "-type", "f", "-readable",
+              "-printf", "%u\\0"],
+            &["/usr/bin/test", "-x", "/home/olscpa/app/run.sh"],
+            &["/usr/bin/test", "-x", "/opt/cpanel/../../etc/x"],
+            &["/usr/bin/test", "-f", "/usr/local/lsws/fcgi-bin/../conf/httpd_config.conf"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/opt/cpanel/ea-ruby27/root/usr/bin/ruby", "-e", "system('id')"],
+            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/home/olscpa/ruby", "-e", RUBY_CHECK],
+            &["/usr/sbin/runuser", "-u", "root", "--", "/usr/bin/ruby", "-e", RUBY_CHECK],
             &["/usr/bin/cat", "-n", "/etc/apache2/conf.d/modsec2.conf"],
             &["/usr/bin/test", "-f", "/etc/apache2/conf.d/modsec2.conf"],
             &["/usr/bin/test", "-e", "/etc/apache2/conf.d/other.conf"],
@@ -605,11 +707,9 @@ mod tests {
               "-printf", "%y %i %s %T@ %C@ %p\\0"],
             &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-L", "/home/olscpa", "-maxdepth", "2", "-name", ".htaccess",
               "-printf", "%y %i %s %T@ %C@ %p\\0"],
-            // CMP-08 prepend check: only Wordfence's file in the user's own home, only this exact shape
+            // CMP-08 prepend check and CMP-01 application files: only the user's own home, only this exact shape
             &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpb/public_html/wordfence-waf.php", "-maxdepth",
               "0", "-type", "f", "-readable", "-printf", "%u\\0"],
-            &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/public_html/evil.php", "-maxdepth", "0",
-              "-type", "f", "-readable", "-printf", "%u\\0"],
             &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/etc/wordfence-waf.php", "-maxdepth", "0", "-type", "f",
               "-readable", "-printf", "%u\\0"],
             &["/usr/sbin/runuser", "-u", "olscpa", "--", "/usr/bin/find", "-P", "/home/olscpa/../olscpb/wordfence-waf.php", "-maxdepth",

@@ -88,7 +88,14 @@ final class InstallCommand extends DeploymentCommand
                 $environment = ['result' => 'failed', 'error' => $error->getMessage()];
             }
         }
-        $out->result(['command' => 'install --prepare', 'result' => 'prepared', 'plan' => $plan['id'], 'opcache' => $opcache,
+        // RV-45: the plan's digest is taken again now that every one-time step ran; they change inputs the compile reads.
+        $refresh = 'unchanged';
+        try {
+            $refresh = (new CutoverPlan($env))->refresh($plan['id']) ? 'refreshed' : 'unchanged';
+        } catch (DeploymentError $error) {
+            $refresh = 'failed: ' . $error->getMessage();
+        }
+        $out->result(['command' => 'install --prepare', 'result' => 'prepared', 'plan_digest' => $refresh, 'plan' => $plan['id'], 'opcache' => $opcache,
             'php_environment' => $environment, 'php_extensions' => $this->extensions(),
             'vhost_count' => $plan['vhost_count'], 'hybrid_vhosts' => $plan['hybrid_vhosts'], 'profile' => $plan['profile'],
             'host_changes' => $plan['host_changes'], 'http3' => $plan['http3'], 'setup' => $plan['setup'],

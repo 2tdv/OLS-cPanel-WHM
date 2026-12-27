@@ -24,6 +24,7 @@ import whmCacheLimits from './fixtures/whm/cache_limits.json'
 import whmObjcache from './fixtures/whm/objcache.json'
 import whmLoginGuard from './fixtures/whm/login_guard.json'
 import whmHttp3 from './fixtures/whm/http3.json'
+import whmApps from './fixtures/whm/apps.json'
 import whmAudit from './fixtures/whm/audit.json'
 import whmNotify from './fixtures/whm/notify.json'
 import whmSchedule from './fixtures/whm/schedule.json'
@@ -35,6 +36,7 @@ import cpanelHtaccess from './fixtures/cpanel/htaccess.json'
 import cpanelCache from './fixtures/cpanel/cache.json'
 import cpanelPhp from './fixtures/cpanel/php.json'
 import cpanelObjcache from './fixtures/cpanel/objcache.json'
+import cpanelApps from './fixtures/cpanel/apps.json'
 import whmHistory from './fixtures/whm/history.json'
 import cpanelHistory from './fixtures/cpanel/history.json'
 import { historyReply } from './history.js'
@@ -48,11 +50,11 @@ import whmRequests from './fixtures/whm/requests.json'
 export const FIXTURES = {
   whm: {
     status: whmStatus, metrics: whmMetrics, inventory: whmInventory, compat: whmCompat, plan: whmPlan,
-    generations: whmGenerations, doctor: whmDoctor, jobs: whmJobs, job: whmJob, cache: whmCache, cache_limits: whmCacheLimits, objcache: whmObjcache, login_guard: whmLoginGuard, http3: whmHttp3, php: whmPhp,
+    generations: whmGenerations, doctor: whmDoctor, jobs: whmJobs, job: whmJob, cache: whmCache, cache_limits: whmCacheLimits, objcache: whmObjcache, login_guard: whmLoginGuard, http3: whmHttp3, apps: whmApps, php: whmPhp,
     history: whmHistory, requests: whmRequests, audit: whmAudit, notify: whmNotify, schedule: whmSchedule, update: whmUpdate, bundle: whmBundle,
   },
   cpanel: {
-    status: cpanelStatus, sites: cpanelSites, htaccess: cpanelHtaccess, cache: cpanelCache, php: cpanelPhp, objcache: cpanelObjcache,
+    status: cpanelStatus, sites: cpanelSites, htaccess: cpanelHtaccess, cache: cpanelCache, php: cpanelPhp, objcache: cpanelObjcache, apps: cpanelApps,
     history: cpanelHistory, logs: cpanelLogs, php_errors: cpanelPhpErrors, perf: cpanelPerf, requests: cpanelRequests, htaccess_backups: cpanelBackups,
   },
   action: whmAction,
@@ -91,7 +93,7 @@ const ACTION_SCOPES = {
   'ols.support_bundle': 'server', 'ols.support_bundle_raw': 'server', 'ols.update': 'server',
 }
 export const ACTION_NAMES = Object.keys(ACTION_SCOPES)
-const API_PARAMS = { inventory: ['query', 'page', 'size'], compat: ['query', 'page', 'size'], job: ['job'], cache: ['account', 'domain'], cache_limits: [], objcache: [], login_guard: [], http3: [], php: [], history: ['resolution', 'vhost'],
+const API_PARAMS = { inventory: ['query', 'page', 'size'], compat: ['query', 'page', 'size'], job: ['job'], cache: ['account', 'domain'], cache_limits: [], objcache: [], login_guard: [], http3: [], apps: [], php: [], history: ['resolution', 'vhost'],
   audit: ['query', 'page', 'size', 'event', 'result'], notify: [], schedule: [], update: ['refresh'], bundle: [] }
 // plugins/whm/index.cgi CACHE_LIMITS: the settings of the automatic cache cleanup (POST ?action=cache_limits), inclusive bounds.
 const CACHE_LIMIT_BOUNDS = { per_site_mb: [16, 102400], server_percent: [1, 50], server_max_gb: [1, 2048] }
@@ -379,6 +381,10 @@ function read(state, app, name, params, scenario) {
       const view = { ...clone(FIXTURES.cpanel.objcache), observed_at: nowSeconds() }
       return ok(scenario === 'empty' ? { ...view, enabled: false, origin: null, state: 'inactive', connection: null, wordpress: [], usage: null } : view)
     }
+    if (name === 'apps') {
+      // plugins/cpanel/index.live.php: tenant.apps takes nothing from the request and answers for the account's own applications only.
+      return ok({ ...clone(FIXTURES.cpanel.apps), observed_at: nowSeconds(), apps: scenario === 'empty' ? [] : clone(FIXTURES.cpanel.apps.apps) })
+    }
     if (name === 'cache') {
       return ok({ ...state.cpanelCache, observed_at: nowSeconds(), user: state.cpanelCache.user })
     }
@@ -427,6 +433,7 @@ function read(state, app, name, params, scenario) {
     case 'login_guard': return ok({ observed_at: nowSeconds(), source: FIXTURES.whm.login_guard.source, exit_code: 0,
       output: { ...clone(state.loginGuard), checked_at: nowSeconds() } })
     case 'http3': return ok({ observed_at: nowSeconds(), source: FIXTURES.whm.http3.source, exit_code: 0, output: clone(state.http3) })
+    case 'apps': return ok({ ...clone(FIXTURES.whm.apps), observed_at: nowSeconds(), apps: scenario === 'empty' ? [] : clone(FIXTURES.whm.apps.apps) })
     case 'php': return ok({ observed_at: nowSeconds(), source: FIXTURES.whm.php.source, exit_code: 0, output: { ...clone(state.php), observed_at: nowSeconds() } })
     case 'history': {
       const vhosts = FIXTURES.whm.history.vhosts

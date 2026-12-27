@@ -1225,6 +1225,23 @@
    "exit_code": 0,
    "name": "service-cert",
    "stdout": ""
+  },
+  {
+   "argv": [
+    "/usr/bin/grep",
+    "-r",
+    "-I",
+    "-l",
+    "-i",
+    "-Z",
+    "-e",
+    "passenger",
+    "--",
+    "/etc/apache2/conf.d/userdata"
+   ],
+   "exit_code": 1,
+   "name": "passenger-includes",
+   "stdout": ""
   }
  ],
  "compiled": {

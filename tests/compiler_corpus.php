@@ -46,6 +46,10 @@ foreach ($corpus['surface'] as $i => $domain) {
             $corpus['surface_unset'][$i] ? "/c/$domain" : null),
         $surface->suspensionRules($corpus['surface_missing'][$i])];
 }
+foreach ($corpus['technical_names'] as $i => $names) {
+    $out['technical'][] = [CpanelSurface::isTechnical($names), $surface->rewriteRules([], true, false, null, true),
+        $surface->contexts($corpus['surface_missing'][$i % 3], $corpus['surface_unset'][$i % 3], true)];
+}
 $out['proxy'] = [$surface->proxyHosts(), $surface->proxyServerBlock(), $surface->proxyVhost(),
     $surface->proxyVhost(CpanelSurface::SERVICE_CERTS[0]), $surface->defaultServerBlock(),
     $surface->defaultVhost(), $surface->defaultVhost(CpanelSurface::SERVICE_CERTS[0], ['/mailman/', '/pipermail/']),

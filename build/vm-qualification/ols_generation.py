@@ -446,7 +446,17 @@ def rollback(tx):
         return {"result": "stopped_no_fresh_generation", "stopped": stopped}
     switch(target)
     reload()
-    ok = wait_for(target) and not vhost_health(target, health_targets(target))
+    served_ok = wait_for(target)
+    failing = vhost_health(target, health_targets(target)) if served_ok else []
+    ok = served_ok and not failing
+    # The restored generation is fresh, so serving it revives no right: only a definite failure (a wrong answer, or
+    # the marker of another generation) stops it; timeouts, the spent deadline, or a running OLS whose marker could not
+    # be read leave it serving, and the reconciler retries (lab 2026-12-27).
+    slow = ("error: timeout", "error: deadline exceeded")
+    inconclusive = all(f.get("got") in slow for f in failing) if served_ok else (served() is None and ols_running())
+    if not ok and inconclusive:
+        journal(tx, state="rollback_unverified", restored=target, rollback_failing=failing)
+        return {"result": "rollback_unverified", "generation": target}
     if not ok:
         stopped = stop_serving()  # neither the new nor the previous generation serves correctly
         journal(tx, state="rollback_failed", restored=target, stopped=stopped)
@@ -454,7 +464,7 @@ def rollback(tx):
     journal(tx, state="rolled_back", restored=target)
     return {"result": "rolled_back", "generation": target}
 
-FINAL = ("committed", "rolled_back", "aborted", "rollback_failed", "failed_no_previous", "rollback_refused_stale",
+FINAL = ("committed", "rolled_back", "rollback_unverified", "aborted", "rollback_failed", "failed_no_previous", "rollback_refused_stale",
          "stopped_no_fresh_generation", "superseded")
 
 def _epoch_or_none():

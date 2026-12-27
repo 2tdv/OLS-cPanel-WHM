@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.0 — first stable release
+
+The first release for production use, after soak tests since October 2026 on 25 sites (WordPress, WooCommerce,
+Joomla, Drupal, Laravel and static sites, with Node.js and Python applications).
+
+- OpenLiteSpeed 1.9.4 (was 1.9.3), with the product patches carried over and ModSecurity 3.0.17.
+- Node.js and Python applications created with cPanel's Application Manager are served by OpenLiteSpeed, running as
+  the account. Ruby applications stay on Apache behind OpenLiteSpeed. An application stays on OpenLiteSpeed beside
+  the site's own rewrite rules when none of them can reach the application's address (a rule that can, such as
+  WordPress's, keeps that site on Apache, where it behaves the same).
+- New **Applications** page in WHM and in cPanel: every application, whether OpenLiteSpeed or Apache serves it, and
+  why (`ols-cpanel apps status` on the command line).
+- `.htaccess` redirects (`Redirect`, `RedirectPermanent`, `RedirectTemp`, `RedirectMatch`, including `gone`) are
+  translated; sites that use them are no longer kept on Apache.
+- cPanel's warning page for technical domains (status 428, with its "continue" cookie) is shown under OpenLiteSpeed
+  exactly as under Apache.
+- The generation summary records why each site or application stays on Apache.
+- A refused switch lists exactly what changed since the preparation (the first 20 differences and their count), and
+  the plan is refreshed after the preparation's one-time steps instead of being refused for them.
+- The reconciler keeps running when the privileged broker restarts (it could stay stopped until the next reboot).
+- Operating system and cPanel updates no longer close ports 80 and 443 for several seconds: cPanel's restart of services
+  that use updated libraries skips OpenLiteSpeed, which the product renews itself with a graceful reload (no connection
+  is refused), and a restart of the log shipper is no longer passed on to the web server.
+- Applications keep running on OpenLiteSpeed with cPanel 11.138.0.37 and later, which writes the application type with
+  other names (`nodejs`, `python`); they had moved to Apache.
+- Sites that stay on Apache behind OpenLiteSpeed: no more occasional `421 Misdirected Request` for a site with several
+  names, and no 20-second waits on a reused connection Apache had just closed.
+- ModSecurity checks every request for a static file (OpenLiteSpeed skipped it after the first request for that file, so
+  an attack in the address of an existing image or HTML file was answered 200; Apache refuses it with 403).
+- A configuration update on a heavily loaded server no longer stops the web server when its checks only time out; the
+  previous configuration keeps serving and the update is retried.
+- Suspending an account no longer shows errors to visitors while the suspension is in progress: the site is refused
+  from the moment the suspension starts.
+- A changed .htaccess is applied faster, and unchanged ones are not read and translated again.
+- Checked with the current OWASP Core Rule Set (3.3.10): it loads on OpenLiteSpeed without errors.
+
 ## 0.2.15
 
 - Security: on sites served natively, a PHP file in a folder whose .htaccess refuses scripts with `<Files>` or

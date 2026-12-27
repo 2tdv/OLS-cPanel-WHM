@@ -102,7 +102,7 @@ import tenant_fixtures as tf
 r, blocks, b = ht.translate({"": tf.WORDPRESS}, "/home/olscpb/public_html")
 assert b == [] and "RewriteRule . /index.php [L]\nEND_rules" in blocks[0], b
 for bad, expect in [({"": "Options +ExecCGI\n"}, "unsupported Options"),
-                    ({"": "Redirect 301 /a /b\n"}, "unsupported directive"),
+                    ({"": "Alias /a /tmp/b\n"}, "unsupported directive"),
                     ({"x": "Order deny,allow\nDeny from all\nAllow from 1.2.3.4\n"}, "unsupported directive"),
                     ({"sub": "ErrorDocument 404 /x.html\n"}, "unsupported directive"),
                     ({"": "<Files x>\nAllow from all\n</Files>\n"}, "unsupported body"),
@@ -126,3 +126,114 @@ assert 'Header set X-Frame-Options "SAMEORIGIN"' in joined and "Header unset X-P
 assert "context /noindex/ {" in joined and "autoIndex               0" in joined
 assert joined.count("context / {") == 1
 print("htaccess access-control translation and blocker checks passed.")
+
+# RV-69: mod_alias Redirect, RedirectPermanent, RedirectTemp and RedirectMatch. Each generated rule is replayed against
+# request paths (the path below the directory, as OLS's per-directory rewrite sees it) and compared with what Apache 2.4
+# answers for the full URL path.
+def alias_rules(files, docroot="/home/olscpa/public_html"):
+    r, blocks, b = ht.translate(files, docroot)
+    assert b == [], b
+    out = {}
+    for block in blocks:
+        m = re.search(r"context (\S+) \{.*?rules\s+<<<END_rules\n(.*?)\nEND_rules", block, re.S)
+        if m:
+            out[m.group(1)] = m.group(2).splitlines()
+    return out
+
+def apply_rules(rules, rel, query=""):
+    """First matching redirect RewriteRule of the list; returns (status, location) or None. [R=n] keeps the query (QSA)."""
+    for rule in rules:
+        if not rule.startswith("RewriteRule ") or " [" not in rule:
+            continue
+        _, pattern, target, flags = rule.split(" ")
+        m = re.search(pattern, rel)
+        if not m or not ("G" in flags or "R=" in flags):
+            continue
+        if "G" in flags:
+            return (410, None)
+        status = int(re.search(r"R=(\d+)", flags).group(1))
+        assert "QSA" in flags and "L" in flags
+        location = re.sub(r"\$(\d)", lambda g: m.group(int(g.group(1))) or "", target)
+        return (status, location + ("?" + query if query else ""))
+    return None
+
+r = alias_rules({"": "Redirect /old /new\nRedirectPermanent /perm https://www.example.com/p\nRedirectTemp /tmp /t\nRedirect seeother /see /s\n"
+                    "Redirect 308 /eight /e\nRedirect gone /gone\nRedirect 410 /gone2\nRedirectMatch 301 ^/blog/([0-9]+)/(.*)$ /posts/$1/$2\n"})["/"]
+assert r[0] == "RewriteRule ^old(/.*)?$ /new$1 [R=302,L,QSA]", r
+# Prefix semantics on whole path segments: /old, /old/x match, /oldx does not; the query string is kept.
+assert apply_rules(r, "old") == (302, "/new") and apply_rules(r, "old/x") == (302, "/new/x")
+assert apply_rules(r, "oldx") is None and apply_rules(r, "ol") is None and apply_rules(r, "x/old") is None
+assert apply_rules(r, "old/x/y", "a=1&b=2") == (302, "/new/x/y?a=1&b=2")
+assert apply_rules(r, "old/") == (302, "/new/")
+assert apply_rules(r, "perm/a") == (301, "https://www.example.com/p/a") and apply_rules(r, "tmp") == (302, "/t")
+assert apply_rules(r, "see") == (303, "/s") and apply_rules(r, "eight") == (308, "/e")
+assert apply_rules(r, "gone/x") == (410, None) and apply_rules(r, "gone2") == (410, None) and apply_rules(r, "gonex") is None
+assert apply_rules(r, "blog/12/a/b", "p=2") == (301, "/posts/12/a/b?p=2") and apply_rules(r, "blog/x/a") is None
+# The first matching directive wins, in file order, across Redirect and RedirectMatch.
+r = alias_rules({"": "Redirect /a /first\nRedirectMatch 301 ^/a(.*)$ /second$1\nRedirect /a/b /third\n"})["/"]
+assert apply_rules(r, "a/b") == (302, "/first/b") and apply_rules(r, "ab") == (301, "/secondb")
+r = alias_rules({"": "RedirectMatch 301 ^/a(.*)$ /second$1\nRedirect /a /first\n"})["/"]
+assert apply_rules(r, "a") == (301, "/second")
+# "/" redirects everything (the remainder of the path follows the target).
+r = alias_rules({"": "Redirect / https://new.example.com/\n"})["/"]
+assert apply_rules(r, "") == (302, "https://new.example.com/") and apply_rules(r, "a/b", "q=1") == (302, "https://new.example.com/a/b?q=1")
+# Ordering with RewriteRule: the redirects lead the directory's rules; internal rewrites and conditions do not hide them
+# (Apache's mod_alias fixup sees the original URL).
+r = alias_rules({"": wp + "Redirect 301 /old /new\n"})["/"]
+assert r[0] == "RewriteRule ^old(/.*)?$ /new$1 [R=301,L,QSA]" and r[1:] == ["RewriteCond %{REQUEST_FILENAME} !-f", "RewriteRule . /index.php [L]"], r
+r = alias_rules({"": "Redirect /old /new\nRewriteEngine On\nRewriteBase /\nRewriteRule ^x$ /y [L]\n"})["/"]
+assert r[0].startswith("RewriteRule ^old") and r[-1] == "RewriteRule ^x$ /y [L]"
+# A subdirectory: the context of that directory, the pattern relative to it, the full path kept in the target.
+rules = alias_rules({"": "Options -Indexes\n", "shop": "Redirect /shop/old /shop/new\nRedirectMatch 301 ^/shop/item-([0-9]+)$ /shop/p/$1\n"})
+assert "/" not in rules and rules["/shop/"] == ["RewriteRule ^old(/.*)?$ /shop/new$1 [R=302,L,QSA]",
+                                                 "RewriteRule ^item-([0-9]+)$ /shop/p/$1 [R=301,L,QSA]"]
+assert apply_rules(rules["/shop/"], "item-7") == (301, "/shop/p/7") and apply_rules(rules["/shop/"], "xitem-7") is None
+
+def blocked(text, extra=None, expect=None):
+    files = {"": text, **(extra or {})}
+    r, blocks, b = ht.translate(files, "/home/olscpa/public_html")
+    assert b and (expect is None or any(expect in x for x in b)), (text, extra, b)
+for text in ["Redirect /old", "Redirect /old /new /extra", "Redirect old /new", "Redirect /old new", "Redirect /old //evil.example.com/x",
+             "Redirect /old /new?x=1", "Redirect /old /new#a", "Redirect /old http://localhost/x", "Redirect /old http://127.0.0.1/",
+             "Redirect /old http://cpsrvd2082/", "Redirect /old ftp://x.example.com/", "Redirect /old $1", "Redirect /old /a$1",
+             "Redirect /old/ /new", "Redirect /a/../b /c", "Redirect /a//b /c", "Redirect /a%20b /c", "Redirect /a.php? /c",
+             'Redirect "/a b" /c', "Redirect /a\\ b /c", "Redirect 304 /a /b", "Redirect 404 /a /b", "Redirect teapot /a /b",
+             "Redirect gone /a /b", "Redirect 301 gone /a", "RedirectPermanent /a", "RedirectTemp 301 /a /b", "RedirectPermanent gone /a",
+             "RedirectMatch /a /b", "RedirectMatch 301 \\.html$ /x", "RedirectMatch 301 /old /x", "RedirectMatch 301 ^/a|^/b /x",
+             "RedirectMatch 301 ^/a(.*)$ /x$2", "RedirectMatch 301 ^/a(.*)$ /x$0", "RedirectMatch 301 ^/a(?:b)(.*)$ /x$1",
+             "RedirectMatch 301 ^/a\\1 /x", "RedirectMatch 301 ^/*a /x", "RedirectMatch 301 ^/a$ x", "RedirectMatch gone ^/a",
+             "RedirectMatch 410 ^/a", "RedirectMatch 301 ^/(a)$ http://$1.example.com/", "RedirectMatch 301 (.*) /x",
+             "RedirectMatch 301 ^/a{2}$ /x", "Redirect", "RedirectMatch"]:
+    blocked(text)
+# Other sections, LiteSpeed sections, rewrite rules that may redirect or change the URL, access restrictions.
+blocked("<If \"%{HTTP_HOST} == 'a.example.com'\">\nRedirect /a /b\n</If>\n")
+blocked("<Files x.php>\nRedirect /a /b\n</Files>\n")
+blocked("<IfModule LiteSpeed>\nRedirect /a /b\n</IfModule>\n")
+blocked("<Directory /x>\nRedirect /a /b\n</Directory>\n")
+for rule in ["RewriteRule ^x$ /y [R=301,L]", "RewriteRule ^x$ /y [R]", "RewriteRule ^x$ - [F]", "RewriteRule ^x$ - [G]", "RewriteRule ^x$ /y [PT]",
+             "RewriteRule ^x$ https://other.example.com/ [L]", "RewriteRule ^x$ /y [L,Redirect=302]", "RewriteRule ^x$ /y [L,forbidden]",
+             "RewriteRule ^x$ http://other.example.com/y"]:
+    blocked("Redirect /old /new\nRewriteEngine On\n" + rule + "\n", expect="Redirect next to a RewriteRule")
+blocked("RewriteEngine Off\nRedirect /old /new\n", expect="RewriteEngine off")
+blocked("Redirect /old /new\nRewriteRule ^x$ /y [L]\n", expect="without RewriteEngine")
+blocked("Redirect /old /new\nRequire all denied\n", expect="access restriction")
+r, blocks, b = ht.translate({"": "Redirect /old /new\n", "private": PPD}, "/home/olscpa/public_html")
+assert b == [] and any("context /private/" in x for x in blocks)
+r, blocks, b = ht.translate({"private": PPD + "\nRedirect /private/a /b\n"}, "/home/olscpa/public_html")
+assert any("access restriction" in x for x in b), b
+# Other .htaccess files that could take the same requests: a subdirectory below the path (or below any path a RedirectMatch
+# can match), an ancestor with rewrite or redirect rules.
+blocked("Redirect /old /new\n", {"old": "Options -Indexes\n"}, "has its own .htaccess")
+blocked("Redirect /old /new\n", {"old/deep": "Options -Indexes\n"}, "has its own .htaccess")
+blocked("Redirect / /new\n", {"x": "Options -Indexes\n"}, "has its own .htaccess")
+blocked("RedirectMatch 301 ^/(.*)$ /new/$1\n", {"x": "Options -Indexes\n"}, "has its own .htaccess")
+blocked("RedirectMatch 301 ^/olds?/(.*)$ /new/$1\n", {"old": "Options -Indexes\n"}, "has its own .htaccess")
+r, blocks, b = ht.translate({"": "Redirect /old /new\nRedirectMatch 301 ^/abc(.*)$ /n$1\n", "wp-content/uploads": "Options -Indexes\n", "b": "Options -Indexes\n"},
+                            "/home/olscpa/public_html")
+assert b == [], b
+for files in [{"": "RewriteEngine On\nRewriteRule ^x$ /y [L]\n", "sub": "Redirect /sub/a /b\n"},
+              {"": "Redirect /sub/a /b\n", "sub": "Redirect /sub/c /d\n"}]:
+    assert any("has its own .htaccess" in x for x in ht.translate(files, "/home/olscpa/public_html")[2]), files
+for text in ["Redirect /other/a /b", "Redirect /sub /b", "Redirect / /b", "Redirect /sub/ /b", "RedirectMatch 301 ^/a$ /b"]:
+    assert any("unsupported directive" in x for x in ht.translate({"sub": text + "\n"}, "/home/olscpa/public_html")[2]), text
+print("mod_alias Redirect translation checks passed.")

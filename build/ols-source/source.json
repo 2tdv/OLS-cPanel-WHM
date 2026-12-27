@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "upstream": "https://github.com/litespeedtech/openlitespeed.git",
-  "tag": "v1.9.3",
-  "commit": "edbe7f7db12577e905291955a6d416200942fb8b",
-  "lsquic_commit": "d5929af7cec6fd74f1cfea2cb1c07c27ce9102b1",
+  "tag": "v1.9.4",
+  "commit": "aeba673f6cce6c9da892573d115e8c826a73d400",
+  "lsquic_commit": "2f4cd42f27cf8e9b0a0f43e376a618ec8ce4a7ff",
   "third_party": "https://github.com/litespeedtech/third-party.git",
-  "third_party_commit": "d6100ae1573cdacb8d75cf2204600ff55ee2545a",
+  "third_party_commit": "18f48fb0912e3eb72a195826fb02b06c97b47855",
   "builder_image": "docker.io/library/almalinux@sha256:dc973f4dffd28a1e6ae4d1662086d83bac34cd26f3b701e7ba51f4dcb300c80d",
   "patches": [
     "0001-Make-t-fail-on-configuration-errors.patch",
@@ -19,13 +19,19 @@
     "0009-Keep-runtime-state-out-of-world-writable-tmp.patch",
     "0010-Send-the-client-address-to-proxy-backends-in-a-heade.patch",
     "0011-Use-a-configured-shared-memory-directory-alone.patch",
-    "0012-Close-the-detached-worker-s-listener-after-handing-i.patch"
+    "0012-Keep-the-runtime-directory-in-application-socket-names.patch",
+    "0013-Do-not-let-static-files-bypass-ModSecurity.patch"
   ],
   "third_party_patches": [
     "0001-Link-curl-configure-checks-with-libstdc.patch",
-    "0002-Apply-ModSecurity-ctl-remove-value-fix.patch",
-    "0003-Pin-lmdb-and-zlib-to-the-locked-commits.patch"
+    "0002-Pin-lmdb-and-zlib-to-the-locked-commits.patch"
   ],
-  "product_release": 13,
-  "release_inputs_sha256": "c2477cba94726c6fefc4da231e03b38a83c3bef411835ffc681a6478b7b8b5a7"
+  "wsgi_lsapi": {
+    "version": "2.1",
+    "url": "https://www.litespeedtech.com/packages/lsapi/wsgi-lsapi-2.1.tgz",
+    "sha256": "7ae498cea2989e56be0c298fd9ed9edeed6a2afbc4cdadb04f28c252da2f0cb9",
+    "python": "python3.9"
+  },
+  "product_release": 19,
+  "release_inputs_sha256": "2f586667736b4fbd35c86e6ffd15a593c7e1c545270388f0bb817fe980cff28b"
 }

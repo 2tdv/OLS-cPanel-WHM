@@ -255,6 +255,10 @@ if (isset($_GET['api'])) {
         // This account's own PHP view (tenant.php): site versions and handlers, own lsphp processes, OPcache, limits.
         $reply = (new BrokerClient(BrokerClient::TENANT_SOCKET, SLOW_TIMEOUT))->call('tenant.php');
         respond_json($reply['ok'] ? 200 : (ERROR_STATUS[$reply['error']['code'] ?? ''] ?? 502), $reply);
+    } elseif ($name === 'apps') {
+        // This account's own Application Manager applications (tenant.apps) from the compile summary; no argument is taken from the request.
+        $reply = (new BrokerClient(BrokerClient::TENANT_SOCKET))->call('tenant.apps');
+        respond_json($reply['ok'] ? 200 : (ERROR_STATUS[$reply['error']['code'] ?? ''] ?? 502), $reply);
     } elseif ($name === 'objcache') {
         // This account's own object cache (tenant.objcache): connection values, usage, WordPress sites and their state.
         $reply = (new BrokerClient(BrokerClient::TENANT_SOCKET, SLOW_TIMEOUT))->call('tenant.objcache');

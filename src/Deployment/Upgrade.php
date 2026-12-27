@@ -130,6 +130,8 @@ final class Upgrade
                 ? 'enabled' : 'failed');
         // FV-01: the hourly LSCache cleanup, also on hosts prepared before it existed.
         $cacheClean = CacheCleanTimer::ensure($host);
+        // RV-71: cPanel's restarts of outdated services skip OpenLiteSpeed (the product reloads it gracefully instead).
+        $restartGuard = WebServerRefresh::ensureIgnored($this->env->cpanelIgnoreFile);
         $accountState = AccountStateTimer::ensure($host);
         // FV-07: the notification and maintenance-window timers, also on hosts prepared before they existed.
         $operationsTimers = $prepared ? OperationsTimers::ensure($host) : [];
@@ -174,7 +176,7 @@ final class Upgrade
         if (!$failed) {
             $this->record(array_combine(array_column($packages, 'package'), array_column($packages, 'version')));
         }
-        return ['result' => $failed ? 'failed' : 'upgraded', 'incomplete' => $incomplete, 'ols' => $ols, 'packages' => $packages, 'plugins' => $plugins, 'ea4_profile' => $profile, 'php_environment_units' => $phpUnits, 'hybrid_trust_timer' => $trust, 'hybrid_firewall' => $firewall, 'cache_clean_timer' => $cacheClean, 'account_state_timer' => $accountState, 'operations_timers' => $operationsTimers, 'legacy_logrotate_rule' => $logrotate, 'hooks' => $hookResult, 'units' => $units,
+        return ['result' => $failed ? 'failed' : 'upgraded', 'incomplete' => $incomplete, 'ols' => $ols, 'packages' => $packages, 'plugins' => $plugins, 'ea4_profile' => $profile, 'php_environment_units' => $phpUnits, 'hybrid_trust_timer' => $trust, 'hybrid_firewall' => $firewall, 'cache_clean_timer' => $cacheClean, 'cpanel_restart_guard' => $restartGuard, 'account_state_timer' => $accountState, 'operations_timers' => $operationsTimers, 'legacy_logrotate_rule' => $logrotate, 'hooks' => $hookResult, 'units' => $units,
             'note' => 'The active generation was not touched.'];
     }
 

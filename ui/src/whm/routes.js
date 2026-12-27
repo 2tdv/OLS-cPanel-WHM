@@ -18,6 +18,7 @@ export const routes = [
   { name: 'objcache', path: 'objcache', view: lazyView(() => import('./views/ObjectCacheView.vue')) },
   { name: 'guard', path: 'login-guard', view: lazyView(() => import('./views/LoginGuardView.vue')) },
   { name: 'http3', path: 'http3', view: lazyView(() => import('./views/Http3View.vue')) },
+  { name: 'apps', path: 'applications', view: lazyView(() => import('./views/AppsView.vue')) },
   { name: 'requests', path: 'requests', view: lazyView(() => import('./views/RequestsView.vue')) },
   { name: 'diagnostics', path: 'diagnostics', view: lazyView(() => import('./views/DiagnosticsView.vue')) },
   // FV-07 operations.

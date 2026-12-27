@@ -137,6 +137,18 @@ final class HtaccessTranslator
     private const ESI_ON = '/esi[ \t]*=[ \t]*"?on/i';
     private const REWRITE_INTERNAL = '/^(ws|wss|unix|proxy):|^[a-z][a-z0-9+.-]*:\/\/([^\/?#]*@|127\.|localhost|\[|0\.0\.0\.0'
         . '|(?![%$])[^\/?#.]*([\/?#]|$))/i';
+    /**
+     * RV-69: mod_alias Redirect, RedirectPermanent, RedirectTemp and RedirectMatch. Apache acts on the original URL in the
+     * fixups phase, after the directory's mod_rewrite rules have run but before an internal rewrite takes effect, so the
+     * rules are written first and accepted only next to rewrite rules that cannot redirect, refuse or change the URL.
+     */
+    private const REDIRECT_DIRECTIVE = '/^Redirect(Permanent|Temp|Match)?(?=[ \t]|$)/i';
+    private const REDIRECT_PATH = '/^\/(?:[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*)?$/D';
+    private const REDIRECT_TARGET = '/^(?:https?:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:\/[A-Za-z0-9._~@+,:\/-]*)?|\/(?!\/)[A-Za-z0-9._~@+,:\/-]*)$/Di';
+    private const REDIRECT_REGEX_CHARS = '/^[A-Za-z0-9._@\/\\\\^$|()?*+\[\]-]+$/D';
+    private const REDIRECT_STATUS = ['permanent' => 301, 'temp' => 302, 'seeother' => 303, '301' => 301, '302' => 302,
+        '303' => 303, '307' => 307, '308' => 308];
+    private const REWRITE_EXTERNAL_FLAGS = ['r', 'redirect', 'f', 'forbidden', 'g', 'gone', 'pt', 'passthrough'];
     private const AUTHZ_OPEN = '/^<IfModule\s+(!?)mod_(?:authz_core|expires|headers)\.c\s*>$/i';
     private const ANY_IFMODULE_OPEN = '/^<IfModule\b[^>]*>$/i';
     private const IFMODULE_CLOSE = '/^<\/IfModule\s*>$/i';
@@ -289,9 +301,12 @@ final class HtaccessTranslator
             $remaining = preg_replace(self::FILES, '', $remaining);
             $remaining = preg_replace_callback(self::REWRITE_BLOCK, static fn(array $m): string => $m[1], $remaining);
             $tagged = $this->taggedDirectives($remaining);
+            $aliasLines = array_values(array_filter($tagged, static fn(array $t): bool => preg_match(self::REDIRECT_DIRECTIVE, $t[0]) === 1));
+            $tagged = array_values(array_filter($tagged, static fn(array $t): bool => preg_match(self::REDIRECT_DIRECTIVE, $t[0]) !== 1));
+            $redirects = $aliasLines === [] ? [] : $this->redirects($uri, $aliasLines, $files, $blockers);
             $rewriteLines = array_values(array_filter($tagged, fn(array $t): bool => $this->isRewrite($t[0], $t[1])));
-            if ($rewriteLines !== []) {
-                $rewrite = $this->rewrite($uri, $rewriteLines, $blockers);
+            if ($rewriteLines !== [] || $redirects !== []) {
+                $rewrite = $this->rewrite($uri, $rewriteLines, $blockers, $redirects);
                 if ($rewrite !== null) {
                     $contexts[$uri]['rewrite'] = $rewrite;
                 }
@@ -324,6 +339,10 @@ final class HtaccessTranslator
                             . implode('|', $alternatives) . ")$) {\n  allowBrowse             0\n}\n";
                     }
                 }
+            }
+            if ($redirects !== [] && ($denyLines !== [] || $grants !== [] || isset($contexts[$uri]['realm']))) {
+                // Apache checks access before the redirect; the order of OLS's access and rewrite steps is not proven.
+                $blockers[] = "$uri: Redirect in a directory with an access restriction";
             }
             if ($denyLines !== []) {
                 if ($allowList) {
@@ -495,9 +514,10 @@ final class HtaccessTranslator
      * pairs), or null after a blocker or when nothing remains.
      * @param list<array{0:string,1:bool}> $lines
      * @param list<string> $blockers
+     * @param list<string> $redirects translated mod_alias rules (RV-69), written ahead of the directory's own
      * @return array<string,mixed>|null
      */
-    private function rewrite(string $uri, array $lines, array &$blockers): ?array
+    private function rewrite(string $uri, array $lines, array &$blockers, array $redirects = []): ?array
     {
         $settings = $rules = [];
         $engine = null;
@@ -550,6 +570,11 @@ final class HtaccessTranslator
                         . $this->pyRepr($line);
                     return null;
                 }
+                if ($redirects !== [] && $word === 'rewriterule' && $this->externalEffect($rest, $litespeed)) {
+                    $blockers[] = "$uri: Redirect next to a RewriteRule that may redirect, refuse or change the URL "
+                        . $this->pyRepr($line);
+                    return null;
+                }
                 $rules[] = $line;
             } else {
                 $blockers[] = "$uri: unsupported rewrite directive " . $this->pyRepr($line);
@@ -557,13 +582,180 @@ final class HtaccessTranslator
             }
         }
         if ($engine === null && $lookups === count($lines)) {
-            return null;
+            if ($redirects === []) {
+                return null;
+            }
+            $engine = true;
         }
         if ($engine === null) {
             $blockers[] = "$uri: rewrite directives without RewriteEngine";
             return null;
         }
-        return ['enable' => $engine ? '1' : '0', ...$settings, 'rules' => $engine ? $rules : []];
+        if ($engine === false && $redirects !== []) {
+            $blockers[] = "$uri: Redirect in a directory with RewriteEngine off";
+            return null;
+        }
+        return ['enable' => $engine ? '1' : '0', ...$settings, 'rules' => $engine ? [...$redirects, ...$rules] : []];
+    }
+
+    /**
+     * Whether a RewriteRule might redirect, refuse, or change the URL mod_alias sees (RV-69); true when it cannot be
+     * parsed. An absolute-URL substitution is an implicit redirect, and R, F, G and PT act before or on the URL.
+     */
+    private function externalEffect(string $rest, bool $litespeed): bool
+    {
+        $argument = self::APACHE_ARGUMENT;
+        if (!preg_match("/^($argument)[ \t]+($argument)(?:[ \t]+(\[[^\[\]]*\]))?$/", $rest, $m)) {
+            return !$litespeed;
+        }
+        $substitution = str_starts_with($m[2], '"') ? substr($m[2], 1, -1) : $m[2];
+        if (preg_match('/^[A-Za-z][A-Za-z0-9+.-]*:/', $substitution)) {
+            return true;
+        }
+        if (($m[3] ?? '') !== '') {
+            foreach (preg_split('/[ \t,]+/', substr($m[3], 1, -1)) as $flag) {
+                if (in_array(strtolower(explode('=', $flag, 2)[0]), self::REWRITE_EXTERNAL_FLAGS, true)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * RV-69: the OLS rewrite rules for one directory's mod_alias redirects, in file order (the first match wins in
+     * Apache and "L" ends the rules here), or [] after a blocker. Apache matches the full URL path; the rules see the
+     * path below the directory, so only a URL path inside the directory (or "/" in the document root) is accepted.
+     * Other .htaccess files that could take the same requests (an ancestor with rewrite or redirect rules, a
+     * subdirectory below the matched path) are a blocker, as is anything Apache reads differently from OLS.
+     * @param list<array{0:string,1:bool}> $lines
+     * @param array<string,string> $files
+     * @param list<string> $blockers
+     * @return list<string>
+     */
+    private function redirects(string $uri, array $lines, array $files, array &$blockers): array
+    {
+        $rules = $prefixes = [];
+        foreach ($lines as [$line, $litespeed]) {
+            $prefix = '/';
+            $rule = $litespeed ? null : $this->redirectRule($uri, $line, $prefix);
+            if ($rule === null) {
+                $blockers[] = "$uri: unsupported directive " . $this->pyRepr($line);
+                return [];
+            }
+            $rules[] = $rule;
+            $prefixes[] = $prefix;
+        }
+        foreach ($files as $other => $text) {
+            $otherUri = '/' . (trim((string) $other, '/') !== '' ? trim((string) $other, '/') . '/' : '');
+            if ($otherUri === $uri || $this->directives($text) === []) {
+                continue;
+            }
+            $conflict = false;
+            if (str_starts_with($uri, $otherUri)) {
+                $conflict = preg_match('/^[ \t]*(Rewrite|Redirect)/mi', $text) === 1;
+            } elseif (str_starts_with($otherUri, $uri)) {
+                foreach ($prefixes as $prefix) {
+                    $conflict = $conflict || str_starts_with($otherUri, $prefix) || str_starts_with($prefix, $otherUri);
+                }
+            }
+            if ($conflict) {
+                $blockers[] = "$uri: Redirect while $otherUri has its own .htaccess that could take the same requests";
+                return [];
+            }
+        }
+        return $rules;
+    }
+
+    /**
+     * One mod_alias line as an OLS rewrite rule, or null; $prefix is the literal start of the URL paths it can match.
+     */
+    private function redirectRule(string $uri, string $line, ?string &$prefix): ?string
+    {
+        $prefix = '/';
+        if (!preg_match(self::REDIRECT_DIRECTIVE, $line, $kind) || preg_match(self::REWRITE_CONTROL, $line)
+            || preg_match(self::REWRITE_ESCAPED, $line) || preg_match(self::REWRITE_QUOTE, $line) || str_contains($line, 'END_')) {
+            return null;
+        }
+        $variant = strtolower($kind[1] ?? '');
+        $args = preg_split(self::REWRITE_SPACE, trim(substr($line, strlen($kind[0]))));
+        $args = $args === [''] ? [] : $args;
+        $status = 302;
+        $gone = false;
+        if ($variant === 'permanent' || $variant === 'temp') {
+            if (count($args) !== 2) {
+                return null;
+            }
+            $status = $variant === 'permanent' ? 301 : 302;
+        } elseif (count($args) === 3) {
+            $status = self::REDIRECT_STATUS[strtolower($args[0])] ?? null;
+            if ($status === null) {
+                return null;
+            }
+            array_shift($args);
+        } elseif (count($args) === 2 && in_array(strtolower($args[0]), ['gone', '410'], true)) {
+            if ($variant === 'match') {
+                return null;
+            }
+            $gone = true;
+            $args = [$args[1]];
+        } elseif (count($args) !== 2) {
+            return null;
+        }
+        $target = $args[1] ?? null;
+        if ($target !== null) {
+            $check = preg_replace('/\$[1-9]/', '_', $target);
+            if (($variant !== 'match' && $check !== $target) || !preg_match(self::REDIRECT_TARGET, $check)
+                || preg_match(self::REWRITE_INTERNAL, $check)) {
+                return null;
+            }
+        }
+        $flags = $gone ? '[G,L]' : "[R=$status,L,QSA]";
+        if ($variant !== 'match') {
+            $path = $args[0];
+            if (!preg_match(self::REDIRECT_PATH, $path) || preg_match('/(^|\/)\.\.?(\/|$)/', $path)) {
+                return null;
+            }
+            $prefix = $path;
+            $tail = $gone ? '-' : $target . '$1';
+            if ($path === '/') {
+                return $uri === '/' ? "RewriteRule ^(.*)\$ $tail $flags" : null;
+            }
+            if (!str_starts_with($path, $uri) || $path === $uri) {
+                return null;
+            }
+            return 'RewriteRule ^' . $this->pyEscape(substr($path, strlen($uri))) . "(/.*)?\$ $tail $flags";
+        }
+        $pattern = $args[0];
+        $start = '^' . $uri;
+        if (!str_starts_with($pattern, $start) || !preg_match(self::REDIRECT_REGEX_CHARS, $pattern)
+            || !$this->regexSupported($pattern) || $this->innerAnchorOrBranch($pattern)) {
+            return null;
+        }
+        $rest = substr($pattern, strlen($start));
+        if ($rest !== '' && str_contains('*+?', $rest[0])) {
+            return null;
+        }
+        preg_match('/^[A-Za-z0-9_\/@-]*/', $rest, $literal);
+        $literal = $literal[0];
+        $prefix = $uri . (strlen($literal) < strlen($rest) ? substr($literal, 0, -1) : $literal);
+        $groups = 0;
+        for ($i = 0, $n = strlen($rest); $i < $n; ++$i) {
+            if ($rest[$i] === '\\') {
+                ++$i;
+            } elseif ($rest[$i] === '[') {
+                $i = strpos($rest, ']', $i + ($rest[$i + 1] === '^' ? 2 : 1));
+            } elseif ($rest[$i] === '(') {
+                ++$groups;
+            }
+        }
+        preg_match_all('/\$([1-9])/', $target, $refs);
+        foreach ($refs[1] as $ref) {
+            if ((int) $ref > $groups) {
+                return null;
+            }
+        }
+        return "RewriteRule ^$rest $target $flags";
     }
 
     /**

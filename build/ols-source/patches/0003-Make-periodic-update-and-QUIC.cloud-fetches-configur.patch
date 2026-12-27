@@ -1,7 +1,7 @@
-From 800baa0902502eeab2bd66c5f1dbcd838388220c Mon Sep 17 00:00:00 2001
+From a374e7cef76dd2479cbefc9f2aceeecbd3eea9e2 Mon Sep 17 00:00:00 2001
 From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
 Date: Wed, 21 Oct 2026 23:05:07 +0000
-Subject: [PATCH 3/4] Make periodic update and QUIC.cloud fetches configurable
+Subject: [PATCH] Make periodic update and QUIC.cloud fetches configurable
 
 Add enableUpdateCheck (default 1) and honor autoDetectCdn bit 0 for the
 periodic QUIC.cloud IP download, so operators can disable outbound
@@ -12,28 +12,28 @@ requests and the restart triggered by a changed IP list.
  2 files changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/src/main/httpserver.cpp b/src/main/httpserver.cpp
-index 882dcec..f4cd29a 100644
+index 358892cd..e8502ec2 100644
 --- a/src/main/httpserver.cpp
 +++ b/src/main/httpserver.cpp
-@@ -244,6 +244,8 @@ private:
+@@ -245,6 +245,8 @@ private:
      pid_t               m_pid;
      gid_t               m_pri_gid;
      HttpFetch          *m_pAutoUpdFetch[3];
 +    int                 m_iAutoDetectCdn;
 +    int                 m_iEnableUpdateCheck;
      QuicEngine         *m_pQuicEngine;
+     int                 m_iWebAdminEnabled;
  
-     HttpServerImpl(const HttpServerImpl &rhs);
-@@ -254,6 +256,8 @@ private:
+@@ -256,6 +258,8 @@ private:
          : m_sSwapDirectory(DEFAULT_SWAP_DIR)
          , m_pri_gid(0)
          , m_pQuicEngine(NULL)
 +        , m_iAutoDetectCdn(3)
 +        , m_iEnableUpdateCheck(1)
+         , m_iWebAdminEnabled(0)
      {
          ClientCache::initObjPool();
-         ExtAppRegistry::init();
-@@ -1559,8 +1563,10 @@ void HttpServerImpl::onTimer60Secs()
+@@ -1568,8 +1572,10 @@ void HttpServerImpl::onTimer60Secs()
      {
          if (1 == HttpServerConfig::getInstance().getProcNo())
          {
@@ -46,7 +46,7 @@ index 882dcec..f4cd29a 100644
          }
          s_count = 30;    //Check it every 30 minutes
      }
-@@ -3534,7 +3540,10 @@ int HttpServerImpl::configServerBasic2(const XmlNode *pRoot,
+@@ -3660,7 +3666,10 @@ int HttpServerImpl::configServerBasic2(const XmlNode *pRoot,
  
          configSecurity(pRoot);
  
@@ -58,14 +58,17 @@ index 882dcec..f4cd29a 100644
          {   //quic.cloud
              maybeDownloadQuicCloudTrustIp();
 diff --git a/src/main/plainconf.cpp b/src/main/plainconf.cpp
-index 8802f4c..3239cba 100644
+index 3695870f..a3ab17a4 100644
 --- a/src/main/plainconf.cpp
 +++ b/src/main/plainconf.cpp
-@@ -133,6 +133,7 @@ plainconfKeywords plainconf::sKeywords[] =
+@@ -134,6 +134,7 @@ plainconfKeywords plainconf::sKeywords[] =
      {"enablechroot",                             NULL},
      {"enablecoredump",                           NULL},
      {"enabled",                                  NULL},
 +    {"enableupdatecheck",                        NULL},
+     {"enableearlyhints",                         NULL},
      {"enabledhe",                                NULL},
      {"enabledyngzipcompress",                    NULL},
-     {"enableecdhe",                              NULL},
+-- 
+2.56.0
+

@@ -303,6 +303,37 @@ MODULE_EDGES += [
 HTACCESS += [{"files": {"": text}, "docroot": "/home/u/public_html", "modules": LAB_MODULES} for text in MODULE_EDGES]
 HTACCESS += [{"files": {"sub": MODULE_EDGES[13] + MODULE_EDGES[8]}, "docroot": "/home/u/public_html", "modules": LAB_MODULES},
              {"files": {"": MODULE_EDGES[0]}, "docroot": "/home/u/public_html", "modules": []}]
+# RV-69: mod_alias Redirect, RedirectPermanent, RedirectTemp and RedirectMatch (translated, and every refusal kind).
+ALIAS_WP = "RewriteEngine On\nRewriteBase /\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule . /index.php [L]\n"
+ALIAS_SETS = [
+    {"": "Redirect /old /new\nRedirectPermanent /perm https://www.example.com/p\nRedirectTemp /tmp /t\nRedirect seeother /see /s\n"
+         "Redirect 308 /eight /e\nRedirect gone /gone\nRedirect 410 /gone2\nRedirectMatch 301 ^/blog/([0-9]+)/(.*)$ /posts/$1/$2\n"},
+    {"": "Redirect / https://new.example.com/\n"},
+    {"": ALIAS_WP + "Redirect 301 /old /new\n"},
+    {"": "Redirect /old /new\nRewriteEngine On\nRewriteRule ^x$ /y [L]\n"},
+    {"": "Options -Indexes\n", "shop": "Redirect /shop/old /shop/new\nRedirectMatch 301 ^/shop/item-([0-9]+)$ /shop/p/$1\n"},
+    {"": "Redirect /old /new\nRedirectMatch 301 ^/abc(.*)$ /n$1\n", "wp-content/uploads": "Options -Indexes\n"},
+    {"": "Redirect /old /new\n", "old": "Options -Indexes\n"},
+    {"": "RewriteEngine On\nRewriteRule ^x$ /y [L]\n", "sub": "Redirect /sub/a /b\n"},
+    {"sub": "Redirect /other/a /b\nRedirect /sub /b\nRedirect / /b\n"},
+    {"": "RewriteEngine On\nRewriteRule ^x$ /y [R=301,L]\nRedirect /s /t\n"},
+    {"": "RewriteEngine Off\nRedirect /s /t\n"}, {"": "Redirect /s /t\nRewriteRule ^x$ /y [L]\n"},
+    {"": "Redirect /s /t\nRequire all denied\n"},
+    {"": "<If \"%{HTTP_HOST} == 'a.example.com'\">\nRedirect /a /b\n</If>\n<IfModule LiteSpeed>\nRedirect /a /b\n</IfModule>\n"},
+]
+ALIAS_REFUSED = ["Redirect /old", "Redirect /old /new /extra", "Redirect old /new", "Redirect /old new", "Redirect /old //evil.example.com/x",
+                 "Redirect /old /new?x=1", "Redirect /old http://localhost/x", "Redirect /old http://cpsrvd2082/", "Redirect /old $1",
+                 "Redirect /old/ /new", "Redirect /a/../b /c", "Redirect /a%20b /c", 'Redirect "/a b" /c', "Redirect /a\\ b /c",
+                 "Redirect 304 /a /b", "Redirect gone /a /b", "RedirectPermanent /a", "RedirectTemp 301 /a /b", "RedirectMatch /a /b",
+                 "RedirectMatch 301 \\.html$ /x", "RedirectMatch 301 ^/a|^/b /x", "RedirectMatch 301 ^/a(.*)$ /x$2",
+                 "RedirectMatch 301 ^/a(.*)$ /x$0", "RedirectMatch 301 ^/a(?:b)(.*)$ /x$1", "RedirectMatch 301 ^/*a /x", "RedirectMatch gone ^/a",
+                 "RedirectMatch 301 ^/(a)$ http://$1.example.com/", "RedirectMatch 301 ^/a{2}$ /x", "Redirect", "RedirectMatch",
+                 "Redirect\t301\t/a\t/b", "redirect 301 /a /b", "REDIRECTMATCH 301 ^/a/(.*) /b/$1\n#c\n  Redirect /z /y"]
+ALIAS_SETS += [{"": text + "\n"} for text in ALIAS_REFUSED]
+ALIAS_SETS += [{"": ALIAS_WP + "Redirect /old /new\nRewriteRule ^x$ /y [" + flag + "]\n"}
+               for flag in ("R=301,L", "R", "F", "G", "PT", "L,Redirect=302", "NC,L", "QSA,L,E=A:b")]
+HTACCESS += [{"files": files, "docroot": "/home/u/public_html"} for files in ALIAS_SETS]
+HTACCESS += [{"files": ALIAS_SETS[i], "docroot": "/home/u/public_html", "modules": LAB_MODULES} for i in (0, 2, 4)]
 # RV-44: the technical domains' "noindex" header leads the root context (created when the vhost has no .htaccess) and
 # is copied into the static file contexts, which keep a denied root denied.
 ROBOTS = ['Header set X-Robots-Tag "noindex, nofollow"']
@@ -331,6 +362,11 @@ python["surface"] = [[cs.processors(), cs.host_aliases(d), cs.rewrite_rules(s), 
                                                                                                   "/c/" + d if u else None),
                       cs.suspension_rules(m)]
                      for d, m, s, u in zip(SURFACE, SURFACE_MISSING, SURFACE_SERVICE, SURFACE_UNSET)]
+# RV-44 (b): the technical domains' 428 page (rewrite rule, errorPage, /cpanel-errors/ alias) and the all-names-technical test.
+TECHNICAL_NAMES = [["a.cpanel.site"], ["x.y.cpanel.site", "www.x.y.CPANEL.SITE"], ["a.cpanel.site", "example.com"], ["cpanel.site.evil.com"],
+                   ["xcpanel.site"], []]
+python["technical"] = [[cs.is_technical(n), cs.rewrite_rules([], technical=True), cs.contexts(m, u, technical=True)]
+                       for n, (m, u) in zip(TECHNICAL_NAMES, zip(SURFACE_MISSING * 2, SURFACE_UNSET * 2))]
 python["root_headers"] = [ht.root_header_names(r[1]) for r in python["htaccess"]]
 python["prepend_files"] = [ht.prepend_files(r[1]) for r in python["htaccess"]]
 import cpanel_vhosts as cv
@@ -439,10 +475,15 @@ VHCONF.append(dict(VHCONF[1], limits={"children": 5, "max_conns": 5, "mem_soft":
 LIMITS_END = len(VHCONF)
 VHCONF.append(dict(VHCONF[0], http3=False))
 VHCONF.append(dict(VHCONF[2], http3=False))
+# RV-44 (b): a vhost whose names are all technical domains carries the 428 rule, the errorPage and the alias in its configuration.
+VHCONF.append(dict(VHCONF[0], v=dict(VHCONF[0]["v"], name="u1.cpanel.site", aliases=["www.u1.cpanel.site"])))
+VHCONF.append(dict(VHCONF[0], v=dict(VHCONF[0]["v"], name="u1.cpanel.site", aliases=["www.example.com"])))
 python["vhconf"] = [iso.vhost_config(c["v"], c["pool"], c["constants"], c["access"], c["tls"], "", c["missing"], c["unset"],
                                      "/var/log/ols-cpanel", c["suspended"], c.get("limits"), c.get("http3", True)) for c in VHCONF]
-assert python["vhconf"][-2] == python["vhconf"][0].replace("    certChain            1\n}", "    certChain            1\n    enableQuic           0\n}")
-assert python["vhconf"][-2] != python["vhconf"][0] and python["vhconf"][-1] == python["vhconf"][2] and "enableQuic" not in python["vhconf"][0]
+assert python["vhconf"][-4] == python["vhconf"][0].replace("    certChain            1\n}", "    certChain            1\n    enableQuic           0\n}")
+assert python["vhconf"][-4] != python["vhconf"][0] and python["vhconf"][-3] == python["vhconf"][2] and "enableQuic" not in python["vhconf"][0]
+assert "R=428" in python["vhconf"][-2] and "errorPage 428" in python["vhconf"][-2] and "context /cpanel-errors/" in python["vhconf"][-2]
+assert "R=428" not in python["vhconf"][-1] and "errorPage" not in python["vhconf"][-1] and "R=428" not in python["vhconf"][0], "only all-technical vhosts"
 assert python["proxy"][-1] == python["proxy"][-2].replace("    certChain            1\n}", "    certChain            1\n    enableQuic           0\n}")
 assert python["vhconf"][LIMITS_END - 2] != python["vhconf"][0] and "maxConns             16\n    env                  PHP_LSAPI_CHILDREN=12\n" in python["vhconf"][LIMITS_END - 2]
 assert "memHardLimit         2146435072\n" in python["vhconf"][LIMITS_END - 1] and "procSoftLimit        400\n" in python["vhconf"][LIMITS_END - 1]
@@ -474,7 +515,7 @@ assert python["stores"][0] == "/var/lib/ols-cpanel/cache/olscpa@olscp-a.test" an
 assert python["stores"][2:] == ["error"] * 6, python["stores"]
 with tempfile.NamedTemporaryFile("w", suffix=".json") as corpus:
     json.dump({"cache": CACHE, "cache_plan": CACHE_PLAN, "stores": STORES, "htaccess": HTACCESS, "fpm": FPM, "lint": LINT, "address": ADDRESS, "surface": SURFACE, "surface_missing": SURFACE_MISSING,
-               "surface_service": SURFACE_SERVICE, "surface_unset": SURFACE_UNSET,
+               "surface_service": SURFACE_SERVICE, "surface_unset": SURFACE_UNSET, "technical_names": TECHNICAL_NAMES,
                "vhosts": VHOSTS, "template": TEMPLATE, "vhconf": VHCONF, "httpd": HTTPD, "ip_output": IP_OUTPUT,
                "servers": [dict(c, defaults={f"{a}|{p if p is not None else ''}": n for (a, p), n in c["defaults"].items()},
                                 proxy=[f"{a}|{p}" for a, p in c.get("proxy", [])]) for c in SERVERS]}, corpus)
@@ -482,7 +523,7 @@ with tempfile.NamedTemporaryFile("w", suffix=".json") as corpus:
     result = subprocess.run([PHP, "-n", str(ROOT / "tests/compiler_corpus.php"), corpus.name],
                             capture_output=True, text=True, check=True)
 php = json.loads(result.stdout)
-for section in ("htaccess", "fpm", "lint", "address", "surface", "proxy", "root_headers", "prepend_files", "vhosts", "servers", "vhconf", "apache", "ipv6", "cache", "stores"):
+for section in ("htaccess", "fpm", "lint", "address", "surface", "technical", "proxy", "root_headers", "prepend_files", "vhosts", "servers", "vhconf", "apache", "ipv6", "cache", "stores"):
     for index, (left, right) in enumerate(zip(python[section], php[section])):
         assert left == right, (section, index, left, right)
     assert len(python[section]) == len(php[section])
@@ -614,6 +655,18 @@ assert "bandwidth/" not in python["surface"][1][-1] and "img-sys/" in python["su
 assert "bandwidth/" in python["surface"][0][-1] and "utodiscover" in python["surface"][0][-1] and "cpanel|kpanel" in python["surface"][0][-1]
 # Without a /cgi-sys/ context the global script URLs would map into the docroot too.
 assert "utodiscover" not in python["surface"][1][-1] and "cpanel|kpanel" not in python["surface"][1][-1]
+# RV-44 (b): exactly the template's conditions, a 428 without a target, the page behind the alias, noindex on it.
+assert [t[0] for t in python["technical"]] == [True, True, False, False, False, False], "technical only when every name is"
+rules = python["technical"][0][1]
+for fragment in ("RewriteCond %{REQUEST_URI} !/(?:cptechdomain\\.shtml|img-sys/server_misconfigured\\.png|img-sys/powered_by_cpanel\\.svg)$ [NC]",
+                 "RewriteCond %{HTTP_HOST} ^(?:(?:.*\\.)?cpanel\\.site)$ [NC]", "RewriteCond %{HTTP_COOKIE} !cpanel_tech_domain [NC]",
+                 "RewriteCond %{HTTP_USER_AGENT} (Firefox|Seamonkey|Chrome|Chromium|Safari|OPR|Opera|Edge) [NC]", "RewriteRule ^ - [L,R=428]"):
+    assert fragment in rules, fragment
+assert rules.index("[L,R=428]") > rules.index("cpanel_tech_domain") and rules.index("acme-challenge") < rules.index("R=428"), "DCV stays first"
+contexts_ = python["technical"][0][2]
+assert "errorPage 428 {\n  url                     /cpanel-errors/cptechdomain.shtml\n}\n" in contexts_
+assert "context /cpanel-errors/ {\n  location                /var/www/html/\n" in contexts_ and 'Header set X-Robots-Tag "noindex, nofollow"' in contexts_
+assert "R=428" not in python["surface"][0][2] and "errorPage" not in python["surface"][0][3], "ordinary vhosts have neither"
 suspended_vhconf = python["vhconf"][1]
 assert "suspendedpage.cgi" in suspended_vhconf and "|bandwidth/|" not in suspended_vhconf and "context /bandwidth/" not in suspended_vhconf
 assert [v == "error" for v in python["vhosts"]] == [False, False, True, True, True], "vhost corpus must cover refusals"

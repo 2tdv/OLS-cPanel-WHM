@@ -9,4 +9,9 @@ namespace OlsCpanel\Events;
  */
 final class ReconcileRefused extends \RuntimeException
 {
+    /** @param list<string> $differences what differs from the approved plan (bounded; see CutoverPlan::describe), empty otherwise */
+    public function __construct(string $message = '', public readonly array $differences = [])
+    {
+        parent::__construct($message);
+    }
 }

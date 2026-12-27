@@ -145,6 +145,13 @@ final class Uninstall
             $actions[] = ['action' => ($rule === 'removed' ? 'removed ' : 'did not remove ') . LegacyLogrotateRule::PATH]
                 + ($rule === 'removed' ? [] : ['ok' => false]);
         }
+        // RV-71: the product's line in cPanel's ignore list of outdated services (the rest of the file is kept).
+        if ($dryRun) {
+            $actions[] = ['action' => 'remove the ols-cpanel line from ' . WebServerRefresh::IGNORE_FILE];
+        } elseif (($ignore = WebServerRefresh::removeIgnored($this->env->cpanelIgnoreFile)) !== 'absent') {
+            $actions[] = ['action' => ($ignore === 'removed' ? 'removed' : 'did not remove') . ' the ols-cpanel line from ' . WebServerRefresh::IGNORE_FILE]
+                + ($ignore === 'removed' ? [] : ['ok' => false]);
+        }
         foreach (self::UNITS as $unit) {
             if ($dryRun) {
                 $actions[] = ['action' => "disable and stop $unit"];

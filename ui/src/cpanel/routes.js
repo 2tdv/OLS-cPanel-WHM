@@ -11,6 +11,7 @@ export const routes = [
   { name: 'perf', path: 'performance', view: lazyView(() => import('./views/PerfView.vue')) },
   { name: 'requests', path: 'requests', view: lazyView(() => import('./views/RequestsView.vue')) },
   { name: 'objcache', path: 'objcache', view: lazyView(() => import('./views/ObjectCacheView.vue')) },
+  { name: 'apps', path: 'applications', view: lazyView(() => import('./views/AppsView.vue')) },
   { name: 'history', path: 'history', view: lazyView(() => import('./views/HistoryView.vue')) },
   // The dashboard's one-click "Clear cache" icon; not in the menu (it belongs to the Page cache view).
   { name: 'purge', path: 'purge', nav: 'cache', view: lazyView(() => import('./views/PurgeNowView.vue')) },

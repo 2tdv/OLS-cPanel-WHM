@@ -1,0 +1,11 @@
+{
+  "user": "legacy",
+  "observed_at": 1792630000,
+  "engine_source": { "source": "generation", "id": "g20261022101500-a1b2c3", "compiled_at": "2026-10-22T10:15:00Z" },
+  "apps": [
+    { "domain": "api.fixture-domain.test", "uri": "/node", "type": "nodejs", "root": "/home/legacy/apps/node-api", "served": true, "reason": null },
+    { "domain": "api.fixture-domain.test", "uri": "/py", "type": "python", "root": "/home/legacy/apps/py-tools", "served": true, "reason": null },
+    { "domain": "shop.fixture-domain.test", "uri": null, "type": null, "root": null, "served": false,
+      "reason": "the site's .htaccess rewrite rules would apply to the application's URIs" }
+  ]
+}

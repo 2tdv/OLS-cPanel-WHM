@@ -129,9 +129,9 @@ final class Reconciler implements ConfigurationActivator
      * exclusively (so not taken shared here); refused before any activation when $expectedDigest is given and
      * this compile's CutoverPlan::digest differs from it.
      */
-    public function activate(?string $expectedDigest = null): array
+    public function activate(?string $expectedDigest = null, ?array $expectedParts = null): array
     {
-        return $this->serialized(true, $expectedDigest);
+        return $this->serialized(true, $expectedDigest, $expectedParts);
     }
 
     /**
@@ -154,11 +154,11 @@ final class Reconciler implements ConfigurationActivator
     }
 
     /** @return array<string,mixed> one pass under the reconcile lock */
-    private function serialized(bool $force, ?string $expectedDigest): array
+    private function serialized(bool $force, ?string $expectedDigest, ?array $expectedParts = null): array
     {
         $lock = $this->lock();
         try {
-            return $this->pass($force, $expectedDigest);
+            return $this->pass($force, $expectedDigest, $expectedParts);
         } finally {
             if ($lock !== null) {
                 flock($lock, LOCK_UN);
@@ -256,7 +256,7 @@ final class Reconciler implements ConfigurationActivator
     }
 
     /** @return array<string,mixed> */
-    private function pass(bool $force, ?string $expectedDigest = null): array
+    private function pass(bool $force, ?string $expectedDigest = null, ?array $expectedParts = null): array
     {
         // RV-48: the earlier pass's baseline is used by this pass only and set again only by a pass that ends "unchanged" or
         // "committed", so a pass that failed or was refused in any way leaves nothing to skip on.
@@ -312,7 +312,10 @@ final class Reconciler implements ConfigurationActivator
         }
         $files = SourceDigest::referencedFiles($compiled, $this->engine);
         if ($expectedDigest !== null && !hash_equals($expectedDigest, CutoverPlan::digest($compiled, $files))) {
-            throw new ReconcileRefused('the compiled configuration or a file it references differs from the approved plan; nothing was activated');
+            // RV-45: name what differs (bounded), so an operator can tell a real change from a preparation artefact.
+            $differences = $expectedParts === null ? [] : CutoverPlan::differences($expectedParts, CutoverPlan::parts($compiled, $files));
+            throw new ReconcileRefused('the compiled configuration or a file it references differs from the approved plan; nothing was activated'
+                . ($differences === [] ? '' : ': ' . CutoverPlan::describe($differences)), array_slice($differences, 0, CutoverPlan::DIFFERENCE_LIMIT));
         }
         $source = SourceDigest::source($compiled, $epoch, $files);
         $result = ['events' => count($events), 'epoch' => $epoch, 'compile_seconds' => round(($this->clock)() - $started, 1),

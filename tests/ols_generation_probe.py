@@ -43,6 +43,11 @@ with tempfile.TemporaryDirectory() as temp:
     temp = pathlib.Path(temp)
     activator.GEN_ROOT, activator.VALIDATIONS = str(temp / "gens"), str(temp / "validations")
     activator.BINARY = str(temp / "openlitespeed")
+    # Hermetic: no installed product's restriction epoch, intents or lock decides the result.
+    activator.STATE = str(temp / "state")
+    activator.EPOCH, activator.EPOCH_HIGH = str(temp / "state/epoch.json"), str(temp / "state/epoch.high")
+    activator.RESTRICTIONS, activator.LOCK = str(temp / "state/restrictions"), str(temp / "state/activation.lock")
+    (temp / "state").mkdir()
     (temp / "validations").mkdir()
     pathlib.Path(activator.BINARY).write_bytes(b"binary-1")
     gp.generation_tree(temp / "gens/g1", "g1", compiled)

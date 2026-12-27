@@ -77,6 +77,8 @@ EVENTS = [('Whostmgr', 'Accounts::Create'),
  ('Cpanel', 'UAPI::Mime::add_redirect'),
  ('Cpanel', 'UAPI::Fileman::save_file_content'),
  ('Passwd', 'ChangePasswd')]
+# RV-67: also registered at pre (the early restriction before cPanel suspends the database or removes the account).
+PRE_EVENTS = [('Whostmgr', 'Accounts::suspendacct'), ('Whostmgr', 'Accounts::Remove')]
 OBJCACHE_EVENTS = ['Accounts::suspendacct',
  'Accounts::unsuspendacct',
  'Accounts::Remove',

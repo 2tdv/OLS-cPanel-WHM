@@ -78,6 +78,8 @@ final class ServerConfigurationBuilder
      * @param string $serverTemplate server policy template text (ownership_httpd_config.conf)
      * @param string $errorLogDir directory of the per-vhost OLS error logs
      * @param list<string> $http3Off domains whose vhost gets no HTTP/3 advertisement (CMP-07; names without a vhost match nothing)
+     * @param (\Closure():array<string,string>)|null $earlySuspended the accounts to serve as suspended before cPanel's own marker exists
+     *        (RV-67: Events\PreStage::reader; account => cPanel event); null: none; a name that is not a tenant is ignored
      * @param (\Closure(string):?string)|null $previousVhost the native vhost configuration of the active generation (LsphpGuard::previous), for a held vhost
      */
     public function __construct(CommandRunner $runner, array $tenants, string $serverTemplate, string $errorLogDir,
@@ -85,7 +87,8 @@ final class ServerConfigurationBuilder
                                 ?HtaccessTranslator $htaccess = null, ?FpmPoolTranslator $fpm = null, ?ConfigLint $lint = null,
                                 ?array $hybridPorts = null, mixed $security = null, ?SecurityTranslator $securityTranslator = null,
                                 private readonly ?PhpLimits $phpLimits = null, private bool $http3 = true,
-                                private readonly ?\Closure $previousVhost = null, private readonly array $http3Off = [])
+                                private readonly ?\Closure $previousVhost = null, private readonly array $http3Off = [],
+                                private readonly ?\Closure $earlySuspended = null)
     {
         foreach ($http3Off as $domain) {
             if (!is_string($domain) || !preg_match(self::DOMAIN, $domain)) {
@@ -166,6 +169,15 @@ final class ServerConfigurationBuilder
         foreach ($plan as $name => $v) {
             $plan[$name]['suspended'] = in_array($v['user'], $suspended, true);
         }
+        // RV-67: an account whose suspension or removal the pre-stage hook announced (time-limited) is served as suspended too.
+        foreach ($this->earlySuspended === null ? [] : array_keys(($this->earlySuspended)()) as $user) {
+            if (isset($this->tenants[$user]) && !in_array((string) $user, $suspended, true)) {
+                $suspended[] = (string) $user;
+            }
+        }
+        foreach ($plan as $name => $v) {
+            $plan[$name]['suspended'] = in_array($v['user'], $suspended, true);
+        }
         sort($suspended, SORT_STRING);
         $summary['suspended_accounts'] = $suspended;
         // The cPanel-generated FPM pool is the effective per-vhost PHP policy Apache applies; an addon
@@ -214,12 +226,54 @@ final class ServerConfigurationBuilder
         foreach (array_keys($blocked) as $name) {
             $plan[$name]['mode'] = 'apache';
         }
+        // CMP-01: Application Manager applications (Passenger includes of the vhost) are served by OLS's application servers when
+        // every one of them can be reproduced, otherwise the vhost stays on Apache with the reasons.
+        $reasons = array_fill_keys($poolUnreadable, ['PHP-FPM pool unreadable']);
+        $listing = $this->run('passenger-includes', AppServers::LISTING);
+        if ($listing['exit_code'] > 1) {
+            [$byVhost, $byUser] = [[], []];
+            $everyone = 'the Passenger includes cannot be listed (exit ' . $listing['exit_code'] . ')';
+        } else {
+            [$byVhost, $byUser, $everyone] = AppServers::attribute(
+                array_values(array_filter(explode("\0", $listing['stdout']), static fn(string $p): bool => $p !== '')), $this->tenants, $plan);
+        }
+        $apps = [];
+        foreach ($plan as $name => $v) {
+            if ($v['mode'] === 'apache') {
+                continue;
+            }
+            $why = array_values(array_filter([$everyone, $byUser[$v['user']] ?? null], static fn(?string $r): bool => $r !== null));
+            if (isset($byVhost[$name]) && $why === []) {
+                [$found, $why] = AppServers::resolve(fn(string $step, array $argv): array => $this->run($step, $argv), (string) $name, $v,
+                    $byVhost[$name], $access[$name]);
+                if ($why === []) {
+                    $apps[$name] = $found;
+                }
+            }
+            if ($why !== []) {
+                $reasons[$name] = [...($reasons[$name] ?? []), ...array_map(static fn(string $r): string => 'Passenger application: ' . $r, $why)];
+                $plan[$name]['mode'] = 'apache';
+            }
+        }
+        $appBlocked = array_values(array_diff(array_map('strval', array_keys($reasons)), $poolUnreadable));
+        sort($appBlocked, SORT_STRING);
+        if ($appBlocked !== [] && $this->hybridPorts === null) {
+            throw new CompilationRefused('Passenger application that OpenLiteSpeed cannot serve (domain must stay on Apache): '
+                . substr(json_encode(array_intersect_key($reasons, array_flip($appBlocked)), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), 0, 400), $appBlocked);
+        }
+        foreach ($apps as $name => $found) {
+            $plan[$name]['apps'] = $found;
+        }
+        ksort($apps, SORT_STRING);
+        if ($apps !== []) {
+            $summary['apps'] = array_map([AppServers::class, 'summary'], $apps);
+        }
         $hybrid = array_map('strval', array_keys(array_filter($plan, static fn(array $v): bool => $v['mode'] === 'apache')));
         sort($hybrid, SORT_STRING);
         $summary['hybrid_vhosts'] = $hybrid;
-        if ($poolUnreadable !== []) {
-            sort($poolUnreadable, SORT_STRING);
-            $summary['hybrid_reasons'] = array_fill_keys($poolUnreadable, ['PHP-FPM pool unreadable']);
+        if ($reasons !== []) {
+            ksort($reasons, SORT_STRING);
+            $summary['hybrid_reasons'] = $reasons;
         }
         // Apache's mod_php (handler "dso") runs tenant code as "nobody", the identity OLS uses to reach Apache's
         // backend ports; such a tenant could bypass OLS and forge the trusted client address (review RV-28).

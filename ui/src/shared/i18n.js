@@ -65,6 +65,11 @@ const messages = {
     },
     severity: { blocker: 'Blocker', warning: 'Warning', info: 'Information' },
     types: { main: 'Main domain', sub: 'Subdomain', addon: 'Addon domain', parked: 'Alias' },
+    // The Applications pages (WHM and cPanel): the columns and states they share.
+    apps: {
+      type: 'Type', status: 'Status', served: 'Served by OpenLiteSpeed', apache: 'On Apache',
+      types: { nodejs: 'Node.js', python: 'Python', ruby: 'Ruby' },
+    },
     tls: {
       present: 'Present', absent: 'No certificate', expired: 'Expired on {date}', expiresIn: 'Expires in {n} days',
       validUntil: 'Valid until {date}', presentUnknownExpiry: 'Present, expiry unknown',
@@ -221,7 +226,7 @@ const messages = {
       title: 'OLS-cPanel for WHM',
       nav: {
         overview: 'Overview', switch: 'Switch center', compat: 'Compatibility', accounts: 'Accounts & domains',
-        generations: 'Generations', jobs: 'Jobs', diagnostics: 'Diagnostics', cache: 'Page cache', php: 'PHP', objcache: 'Object cache', guard: 'Login guard', http3: 'HTTP/3', requests: 'Requests',
+        generations: 'Generations', jobs: 'Jobs', diagnostics: 'Diagnostics', cache: 'Page cache', php: 'PHP', objcache: 'Object cache', guard: 'Login guard', http3: 'HTTP/3', apps: 'Applications', requests: 'Requests',
         activity: 'Activity', notifications: 'Notifications', maintenance: 'Maintenance windows', updates: 'Updates', support: 'Support',
       },
       activity: {
@@ -282,6 +287,13 @@ const messages = {
         pending: 'The change is applied within a minute.',
         stale: 'These sites are in the HTTP/3 settings but no longer exist: {names}. They are harmless and can be left alone.',
         failed: 'The setting could not be changed',
+      },
+      apps: {
+        title: 'Applications',
+        description: 'The Node.js, Python and Ruby applications that cPanel\'s Application Manager runs, and whether OpenLiteSpeed serves each one or its site stays on Apache.',
+        note: 'This page only shows how each application is served. Applications are changed, started and restarted by their owners in cPanel\'s Application Manager.',
+        none: 'No Application Manager application was found.',
+        account: 'Account', domain: 'Site', baseUri: 'Base URI', root: 'Application root',
       },
       notify: {
         title: 'Notifications', description: 'Get a message when something needs your attention. Off until you add an address or a webhook.',
@@ -559,7 +571,15 @@ const messages = {
     },
     cpanel: {
       title: 'Website performance (OpenLiteSpeed)',
-      nav: { sites: 'My sites', htaccess: '.htaccess advisor', cache: 'Page cache', php: 'PHP', objcache: 'Object cache', history: 'Traffic', logs: 'Logs', perf: 'Speed check', requests: 'Contact my host' },
+      nav: { sites: 'My sites', htaccess: '.htaccess advisor', cache: 'Page cache', php: 'PHP', objcache: 'Object cache', apps: 'Applications', history: 'Traffic', logs: 'Logs', perf: 'Speed check', requests: 'Contact my host' },
+      apps: {
+        title: 'My applications',
+        description: 'Your Node.js, Python and Ruby applications from Application Manager, and whether OpenLiteSpeed serves each one or its site stays on Apache.',
+        note: 'This page only shows how your applications are served. To add, change, start or restart an application, use Application Manager (Software section of the cPanel home page).',
+        open: 'Go to the cPanel home page',
+        none: 'This account has no Application Manager applications.',
+        domain: 'Site', baseUri: 'Base URI', root: 'Application root',
+      },
       sites: {
         title: 'My sites', description: 'Your domains, how they are served, their PHP version and certificates.',
         none: 'This account has no domains yet.', engineAfter: 'Engine after the switch',

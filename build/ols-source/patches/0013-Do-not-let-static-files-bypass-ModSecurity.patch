@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Do not let static files bypass ModSecurity
+
+After the first 200 response for a static file, the static file handler
+marks the file in its URL static file cache as "bypass ModSecurity", and
+every later request for that URL then carries modsecurity=off: the
+ModSecurity module skips it entirely, whatever its query string or headers
+hold. An attack in the address of an existing image or HTML file was
+answered 200 while Apache, which checks every request, refuses it with 403.
+
+Never set the bypass flag. The static file cache keeps working; only the
+rules run for each request, as they do for every other request.
+---
+ src/http/staticfilehandler.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/http/staticfilehandler.cpp b/src/http/staticfilehandler.cpp
+index 7810926..9a83abc 100644
+--- a/src/http/staticfilehandler.cpp
++++ b/src/http/staticfilehandler.cpp
+@@ -602,7 +602,9 @@ int StaticFileHandler::process(HttpSession *pSession,
+ 
+     if (code == SC_200 && !pSession->getFlag(HSF_STX_FILE_CACHE_READY))
+     {
+-        pCache->setBypassModsec(1);
++        // Do not mark the file to bypass ModSecurity: the rules apply to the
++        // request (its query string, headers), not only to the response, and
++        // Apache checks every request for a static file.
+         if (ret == 0)
+         {
+             HttpVHost *host = (HttpVHost *)pSession->getReq()->getVHost();
+-- 
+2.43.5

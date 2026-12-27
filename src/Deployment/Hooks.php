@@ -8,7 +8,7 @@ namespace OlsCpanel\Deployment;
  * of ols_events.RESTRICTING and for the account, domain, PHP, certificate and .htaccess changes the lab
  * observed (docs/g0f-hooks.md; ols_reconcile_probe.HOOKS), plus cPanel's password change (Passwd::ChangePasswd) and shell change
  * (Whostmgr Accounts::set_shell), RV-65.
- * All on stage "post", as the lab pipeline ran them; events of the Cpanel and Passwd categories run with escalated
+ * All on stage "post", as the lab pipeline ran them, plus the stage "pre" of the suspension and the removal (PRE_EVENTS, RV-67); events of the Cpanel and Passwd categories run with escalated
  * privileges (the cPanel user's own calls), WHM events run as root already. Registration goes through cPanel's manage_hooks and is verified against its listing:
  * a misspelled event silently never fires, so only the listing proves a registration.
  */
@@ -61,6 +61,15 @@ final class Hooks
         // RV-65: a password change rewrites /etc/shadow; the hook only refreshes cPanel's password caches (HookEntry::PASSWORD_EVENT).
         ['Passwd', 'ChangePasswd'],
     ];
+    /**
+     * RV-67: registered on stage "pre" too: the hook records the early restriction (HookEntry, PreStage) before cPanel's own steps
+     * (the database suspension) run. Not blocking: the hook never fails cPanel's operation. [category, event]
+     */
+    public const PRE_EVENTS = [
+        ['Whostmgr', 'Accounts::suspendacct'],
+        ['Whostmgr', 'Accounts::Remove'],
+    ];
+    public const PRE_STAGE = 'pre';
     /** Categories whose events also fire in a cPanel user's process: registered with escalated privileges (the entry runs as root). */
     public const ESCALATED = ['Cpanel', 'Passwd'];
 
@@ -71,8 +80,9 @@ final class Hooks
     /** @return list<array{category:string, event:string, stage:string, escalateprivs:string}> expected registrations */
     public function expected(): array
     {
-        return array_map(static fn(array $e): array => ['category' => $e[0], 'event' => $e[1], 'stage' => self::STAGE,
-            'escalateprivs' => in_array($e[0], self::ESCALATED, true) ? '1' : '0'], self::EVENTS);
+        $make = static fn(string $stage): \Closure => static fn(array $e): array => ['category' => $e[0], 'event' => $e[1], 'stage' => $stage,
+            'escalateprivs' => in_array($e[0], self::ESCALATED, true) ? '1' : '0'];
+        return [...array_map($make(self::STAGE), self::EVENTS), ...array_map($make(self::PRE_STAGE), self::PRE_EVENTS)];
     }
 
     /** @return list<array{category:string, event:string, stage:string, escalateprivs:string}> this entry's registrations */

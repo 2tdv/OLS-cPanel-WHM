@@ -33,10 +33,10 @@ admin_ops = re.findall(r"^\| `((?:server|inventory|compat|plan|generation|doctor
 tenant_ops = re.findall(r"^\| `(tenant\.[a-z_]+)`", plugin, re.M)
 assert sorted(admin_ops) == sorted(["server.status", "server.metrics", "inventory.accounts", "compat.findings", "plan.latest",
                                     "generation.list", "doctor.report", "job.list", "job.status", "cache.stats", "admin.cache_limits",
-                                    "admin.objcache", "admin.login_guard", "admin.http3", "php.status", "admin.metrics", "admin.requests", "admin.request_status",
+                                    "admin.objcache", "admin.login_guard", "admin.http3", "admin.apps", "php.status", "admin.metrics", "admin.requests", "admin.request_status",
                                     "admin.audit", "admin.notify", "admin.notify_set", "admin.notify_test",
                                     "admin.schedule", "admin.schedule_add", "admin.schedule_cancel", "admin.update", "admin.bundle"]), admin_ops
-assert sorted(tenant_ops) == ["tenant.cache_purge", "tenant.cache_stats", "tenant.domains", "tenant.logs", "tenant.metrics", "tenant.objcache", "tenant.perf",
+assert sorted(tenant_ops) == ["tenant.apps", "tenant.cache_purge", "tenant.cache_stats", "tenant.domains", "tenant.logs", "tenant.metrics", "tenant.objcache", "tenant.perf",
                             "tenant.php", "tenant.php_errors", "tenant.php_restart", "tenant.request", "tenant.requests", "tenant.sites", "tenant.status"], tenant_ops
 for op in admin_ops + ["cap.issue", "cap.execute"]:
     assert f'(Socket::Admin, "{op}")' in source and f'(Socket::Tenant, "{op}")' not in source, op

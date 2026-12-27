@@ -88,11 +88,11 @@ function check(bool $condition, string $name): void
 
 /** @return array{0:array<string,mixed>, 1:ReplayRunner} */
 function compile_with(array $calls, string $template, array $tenants = TENANTS, ?array $hybridPorts = null, mixed $security = null,
-                      bool $http3 = true, array $http3Off = []): array
+                      bool $http3 = true, array $http3Off = [], ?\Closure $early = null): array
 {
     $runner = new ReplayRunner($calls);
     return [(new ServerConfigurationBuilder($runner, $tenants, $template, LOG_DIR, null, null, null, null, null, null,
-        $hybridPorts, $security, null, http3: $http3, http3Off: $http3Off))->compile(), $runner];
+        $hybridPorts, $security, null, http3: $http3, http3Off: $http3Off, earlySuspended: $early))->compile(), $runner];
 }
 
 /**
@@ -182,7 +182,8 @@ function compile_production(array $calls, string $template, ?string $security, ?
                 return $this->replay->run($name, $argv, $timeout);
             }
         };
-        return (new BuilderCompilation($runner, "$dir/template.conf", LOG_DIR, null, "$dir/security.json"))->compile($hybridPorts);
+        return (new BuilderCompilation($runner, "$dir/template.conf", LOG_DIR, null, "$dir/security.json", "$dir/php-limits.json",
+            "$dir/http3.json", "$dir/php-demand.json"))->compile($hybridPorts);  // absent files: the host's own product state never leaks in
     } finally {
         exec('/usr/bin/rm -rf -- ' . escapeshellarg($dir));
     }
@@ -300,7 +301,7 @@ if (isset($argv[1])) {
                 "hybrid $label: a held vhost keeps the previous configuration and no Apache backend");
         }
         check($hybridResult['summary']['hybrid_vhosts'] === $scenario['summary']['hybrid_vhosts']
-            && ($scenario['summary']['hybrid_vhosts'] !== [] || isset($scenario['summary']['held_vhosts'])), "hybrid $label: Apache keeps " . implode(', ', $scenario['summary']['hybrid_vhosts']));
+            && ($scenario['summary']['hybrid_vhosts'] !== [] || isset($scenario['summary']['held_vhosts']) || isset($scenario['summary']['apps'])), "hybrid $label: Apache keeps " . implode(', ', $scenario['summary']['hybrid_vhosts']));
     }
     // Production wiring, malformed security.json: the compile is refused before anything is compiled.
     foreach (['{bad', '[]x', '{"unknown": 1}', '{"exceptions": [{"vhost": "x.test", "engine": "off"}]}'] as $text) {
@@ -422,6 +423,19 @@ foreach (['olscpa' => A_VHOSTS, 'olscpb' => [B]] as $user => $vhosts) {
     }
     check($ok, "suspended $user: suspended-page rules and cache lookups off on its " . count($vhosts) . ' vhost(s) only');
 }
+// RV-67: an account the pre-stage hook announced (earlySuspended) compiles exactly as one with cPanel's own marker; an unknown
+// name changes nothing; no announcement (or an expired one, which the reader no longer lists) is the plain compile.
+foreach (['olscpa', 'olscpb'] as $user) {
+    [$real] = compile_with(replaced($calls, ['/usr/bin/test', '-e', "/var/cpanel/suspended/$user"], 0), $template);
+    [$early] = compile_with($calls, $template, early: static fn(): array => [$user => 'Accounts::suspendacct']);
+    check($early === $real, "RV-67: an announced suspension of $user compiles like cPanel's own marker");
+}
+[$early] = compile_with($calls, $template, early: static fn(): array => ['ghost' => 'Accounts::Remove']);
+check($early === $result || ($early['config'] === $result['config'] && $early['vhconf'] === $result['vhconf']
+    && $early['summary']['suspended_accounts'] === []), 'RV-67: an announced account that is not a tenant changes nothing');
+[$early] = compile_with($calls, $template, early: static fn(): array => []);
+check($early['config'] === $result['config'] && $early['vhconf'] === $result['vhconf'] && $early['summary']['suspended_accounts'] === [],
+    'RV-67: no announcement (or an expired one) compiles the site normally again');
 // A recorded call that is not in the fixture fails loudly instead of being taken as an empty answer.
 try {
     (new ReplayRunner($calls))->run('probe', ['/usr/bin/cat', '/etc/shadow'], 1);

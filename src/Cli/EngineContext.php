@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace OlsCpanel\Cli;
 
 use OlsCpanel\Broker\BrokerEngine;
+use OlsCpanel\Deployment\BuilderCompilation;
 use OlsCpanel\Deployment\Profile;
 use OlsCpanel\Events\HookEntry;
 use OlsCpanel\Events\HtaccessNudge;
+use OlsCpanel\Events\HtaccessCache;
 use OlsCpanel\Events\InputDigest;
 use OlsCpanel\Events\Reconciler;
 use OlsCpanel\Infrastructure\System\PortOwners;
@@ -163,11 +165,14 @@ final class EngineContext
     public function reconciler(Engine $engine, bool $skipUnchanged = false): Reconciler
     {
         $lock = $this->role() === 'root' ? "{$this->state}/reconcile.lock" : null;
+        // CMP-02: the service loop keeps the tenants' .htaccess text between its compiles (memory only; HtaccessCache).
+        $cache = $skipUnchanged ? new HtaccessCache() : null;
         return $this->reconcilers !== null ? ($this->reconcilers)($engine, $lock)
-            : new Reconciler($engine, null, null, null, $this->profilePath, $lock, deploymentLockPath: "{$this->state}/deployment.lock",
+            : new Reconciler($engine, $cache === null ? null : static fn(Profile $profile, Engine $paced): array
+                    => (new BuilderCompilation($cache->wrap($paced)))->compile($profile->hybridPorts), null, null, $this->profilePath, $lock, deploymentLockPath: "{$this->state}/deployment.lock",
                 php: new LsphpGuard(stateRoot: $this->state, trigger: self::phpEnvironmentTrigger($engine)),
                 planSeen: self::hybridTrustTrigger($engine),
-                inputs: $skipUnchanged ? \Closure::fromCallable((new InputDigest($engine))->digest(...)) : null,
+                inputs: $skipUnchanged ? \Closure::fromCallable((new InputDigest($engine, cache: $cache))->digest(...)) : null,
                 nudge: $skipUnchanged ? HtaccessNudge::reader() : null);
     }
 

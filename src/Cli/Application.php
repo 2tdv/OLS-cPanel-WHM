@@ -52,6 +52,7 @@ final class Application
             new Command\WafStatusCommand($context),
             new Command\WafBlockedCommand($context),
             new Command\Http3StatusCommand($context),
+            new Command\AppsStatusCommand($context),
             new Command\Http3DomainCommand($context, false),
             new Command\Http3DomainCommand($context, true),
             ...array_map(static fn(string $action): Command => new Command\ObjectCacheCommand($context, $action,

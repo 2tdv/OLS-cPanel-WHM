@@ -22,6 +22,8 @@ Requires:       libaio
 Requires:       libxcrypt
 Requires:       libstdc++
 Requires:       libgcc
+# lswsgi (LiteSpeed WSGI starter) is linked to the EL9 system Python.
+Requires:       python3-libs
 
 %description
 OpenLiteSpeed %{ols_version} built from upstream commit %{ols_commit} with the
@@ -50,6 +52,11 @@ cp -a payload/. %{buildroot}/
 %{serverroot}/lsns
 %{serverroot}/share
 %{serverroot}/lsrecaptcha
+%dir %attr(0755,root,root) %{serverroot}/fcgi-bin
+%attr(0755,root,root) %{serverroot}/fcgi-bin/lsnode.js
+%attr(0755,root,root) %{serverroot}/fcgi-bin/lsnodesm.js
+%attr(0755,root,root) %{serverroot}/fcgi-bin/RackRunner.rb
+%attr(0755,root,root) %{serverroot}/fcgi-bin/lswsgi
 %dir %attr(0750,root,root) %{serverroot}/conf
 %dir %attr(0750,root,root) %{serverroot}/conf/vhosts
 %attr(0644,root,root) %{serverroot}/conf/mime.properties

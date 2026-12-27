@@ -34,6 +34,8 @@ const API = [
     // RV-64: the WordPress login guard (switch, blocked addresses).
     'login_guard' => ['admin.login_guard', []],
     'http3' => ['admin.http3', []],
+    // CMP-01: the Application Manager applications and whether OpenLiteSpeed serves them (read from the compile summary).
+    'apps' => ['admin.apps', []],
     'php' => ['php.status', []],
     'history' => ['admin.metrics', ['resolution', 'vhost']],
     'requests' => ['admin.requests', []],

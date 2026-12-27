@@ -48,6 +48,98 @@ final class CutoverPlan
             JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
     }
 
+    /** The most differences a refusal lists (RV-45); the rest is a count. */
+    public const DIFFERENCE_LIMIT = 20;
+
+    /**
+     * The parts the digest covers, each with its own sha256, so a refusal can name what differs (RV-45).
+     * @param array<string,?string> $files path => sha256
+     * @return array{config:string, vhconf:array<string,string>, files:array<string,?string>}
+     */
+    public static function parts(array $compiled, array $files): array
+    {
+        $vhconf = array_map(static fn($text): string => hash('sha256', (string) $text), $compiled['vhconf']);
+        ksort($vhconf, SORT_STRING);
+        ksort($files, SORT_STRING);
+        return ['config' => hash('sha256', (string) $compiled['config']), 'vhconf' => $vhconf, 'files' => $files];
+    }
+
+    /**
+     * Every difference between two parts sets, in a stable order.
+     * @return list<string>
+     */
+    public static function differences(array $approved, array $now): array
+    {
+        $out = [];
+        if (($approved['config'] ?? null) !== ($now['config'] ?? null)) {
+            $out[] = 'server configuration (httpd_config) differs';
+        }
+        $a = (array) ($approved['vhconf'] ?? []);
+        $b = (array) ($now['vhconf'] ?? []);
+        foreach (array_unique([...array_keys($a), ...array_keys($b)]) as $name) {
+            $name = (string) $name;
+            if (!array_key_exists($name, $b)) {
+                $out[] = "vhost $name: in the approved plan, not compiled now";
+            } elseif (!array_key_exists($name, $a)) {
+                $out[] = "vhost $name: compiled now, not in the approved plan";
+            } elseif ($a[$name] !== $b[$name]) {
+                $out[] = "vhost $name: configuration differs";
+            }
+        }
+        $a = (array) ($approved['files'] ?? []);
+        $b = (array) ($now['files'] ?? []);
+        foreach (array_unique([...array_keys($a), ...array_keys($b)]) as $path) {
+            $path = (string) $path;
+            if (!array_key_exists($path, $b)) {
+                $out[] = "file $path: in the approved plan, not referenced now";
+            } elseif (!array_key_exists($path, $a)) {
+                $out[] = "file $path: referenced now, not in the approved plan";
+            } elseif ($a[$path] !== $b[$path]) {
+                $out[] = "file $path: content differs" . ($b[$path] === null ? ' (unreadable now)' : '');
+            }
+        }
+        return $out;
+    }
+
+    /** @param list<string> $differences */
+    public static function describe(array $differences): string
+    {
+        $shown = array_slice($differences, 0, self::DIFFERENCE_LIMIT);
+        $more = count($differences) - count($shown);
+        return implode('; ', $shown) . ($more > 0 ? "; and $more more" : '') . ' (' . count($differences) . ' in all)';
+    }
+
+    /**
+     * The plan's digest taken again, after every one-time preparation step (RV-45): setup(), OPcache and the PHP
+     * environment change inputs the compile reads, so the digest taken before them could differ from the compile
+     * the activation makes a minute later. Recompiles with the plan's profile and rewrites the plan's digest,
+     * parts, referenced files, vhosts and summary when anything changed; a real change after this point is still
+     * refused at cutover. Returns whether the plan changed.
+     */
+    public function refresh(string $id): bool
+    {
+        $this->env->requireRoot();
+        $lock = $this->env->lock();
+        try {
+            $plan = $this->load($id);
+            $compiled = $this->compile($plan['profile']['hybrid_ports']);
+            $files = $this->referencedFiles($compiled);
+            $digest = self::digest($compiled, $files);
+            $hybrid = self::hybridVhosts($compiled);
+            if ($digest === $plan['compile_sha256'] && $hybrid == $plan['hybrid_vhosts'] && isset($plan['compile_parts'])) {
+                return false;
+            }
+            $vhosts = array_map('strval', array_keys($compiled['plan']));
+            sort($vhosts, SORT_STRING);
+            $plan = ['compile_sha256' => $digest, 'compile_parts' => self::parts($compiled, $files), 'referenced_files' => (object) $files,
+                'hybrid_vhosts' => $hybrid, 'vhost_count' => count($vhosts), 'vhosts' => $vhosts, 'summary' => $compiled['summary'] ?? null] + $plan;
+            Environment::writeFile($this->env->plansDir() . "/$id.json", Environment::json($plan), 0600);
+            return true;
+        } finally {
+            fclose($lock);
+        }
+    }
+
     /**
      * The referenced-file digests of a compile, read with the deployment's command runner (root: the same
      * commands as the engine allowlist, tenant files only as the tenant).
@@ -92,7 +184,7 @@ final class CutoverPlan
             $plan = ['schema_version' => self::SCHEMA_VERSION, 'id' => $id, 'created' => gmdate('c', $this->env->now()),
                 'profile' => ['production' => true, 'hybrid_ports' => $ports], 'hybrid_vhosts' => $hybridVhosts,
                 'vhost_count' => count($vhosts), 'vhosts' => $vhosts, 'ols_package' => self::OLS_PACKAGE . '-' . $olsVersion,
-                'compile_sha256' => self::digest($compiled, $files), 'referenced_files' => (object) $files,
+                'compile_sha256' => self::digest($compiled, $files), 'compile_parts' => self::parts($compiled, $files), 'referenced_files' => (object) $files,
                 'host_changes' => [...($ports === null
                     ? ['Apache disabled and unmonitored (whmapi1 configureservice), OLS on 80/443']
                     : ["Apache stays in standby behind OpenLiteSpeed for sites that need it: moved to {$ports[0]}/{$ports[1]} "
@@ -354,6 +446,8 @@ final class CutoverPlan
         $this->env->host->must('hybrid-trust-enable', [Host::SYSTEMCTL, 'enable', '--now', 'ols-cpanel-hybrid-trust.timer']);
         // FV-01: the hourly cleanup of expired and oversized LSCache entries (best effort: the next upgrade tries again).
         $cleanup = CacheCleanTimer::ensure($this->env->host);
+        // RV-71: cPanel's restarts of outdated services skip OpenLiteSpeed (the product reloads it gracefully instead).
+        WebServerRefresh::ensureIgnored($this->env->cpanelIgnoreFile);
         $accountState = AccountStateTimer::ensure($this->env->host);
         // FV-07: the notification and maintenance-window timers (best effort: the next upgrade tries again).
         $operations = OperationsTimers::ensure($this->env->host);

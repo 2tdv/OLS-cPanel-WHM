@@ -18,6 +18,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import app_servers
 import cpanel_surface
 import cpanel_vhosts
 import fpm_translate
@@ -339,6 +340,7 @@ def vhost_config(v, pool="", constants=None, access="", tls=None, lab_rules="", 
     # None is the built-in set the lab always used.
     limits = limits or {"children": 5, "max_conns": 5, "mem_soft": 0, "mem_hard": 0, "proc_soft": 400, "proc_hard": 500}
     user, name = v["user"], v["name"]
+    technical = cpanel_surface.is_technical([name, *v.get("aliases", [])])  # RV-44
     handlers = "\n".join(f"    add                  lsapi:{user}-php {s}" for s in fpm_translate.suffixes(pool))
     return f"""docRoot                  {v["docroot"]}/
 vhDomain                 {name}
@@ -387,13 +389,13 @@ rewrite {{
     enable               1
     autoLoadHtaccess     0
 {cpanel_surface.guard_map()}    rules                <<<END_rules
-{cpanel_surface.suspension_rules(missing) if suspended else ""}{lscache.vhost_rules(v, suspended)}{lab_rules}{cpanel_surface.rewrite_rules([], guard=name)}END_rules
+{cpanel_surface.suspension_rules(missing) if suspended else ""}{lscache.vhost_rules(v, suspended)}{lab_rules}{cpanel_surface.rewrite_rules([], guard=name, technical=technical)}END_rules
 }}
-{cpanel_surface.contexts(missing, unset_headers)}{cpanel_surface.access_logs(name)}
+{cpanel_surface.contexts(missing, unset_headers, technical)}{cpanel_surface.access_logs(name)}
 """ + fpm_translate.override_block(fpm_translate.translate(pool, constants)) + access + (
         f"vhssl {{\n    keyFile              {tls}\n    certFile             {tls}\n    certChain            1\n"
         f"{'' if http3 else '    enableQuic           0' + chr(10)}}}\n" if tls else "") + (
-        lscache.vhost_block(v, suspended))
+        lscache.vhost_block(v, suspended)) + app_servers.render(v.get("apps", []))
 
 def htaccess_listing(user, docroot):
     """The tenant's own listing of every .htaccess under its docroot (the docroot itself followed, as OLS
@@ -546,9 +548,38 @@ def compile_lab(step, summary, production=False, hybrid_ports=None, security=Non
         raise ValueError("untranslatable .htaccess (domain must stay on Apache): " + json.dumps(blocked)[:400])
     for name in blocked:
         plan[name]["mode"] = "apache"  # hybrid profile (HR-D08): Apache keeps serving this vhost
+    # CMP-01: Application Manager applications (Passenger includes of the vhost) are served by OLS's application servers when
+    # every one of them can be reproduced, otherwise the vhost stays on Apache with the reasons.
+    reasons = {n: ["PHP-FPM pool unreadable"] for n in pool_unreadable}
+    listing = step("passenger-includes", app_servers.LISTING)
+    if listing["exit_code"] > 1:
+        by_vhost, by_user = {}, {}
+        everyone = "the Passenger includes cannot be listed (exit " + str(listing["exit_code"]) + ")"
+    else:
+        by_vhost, by_user, everyone = app_servers.attribute([p for p in listing["stdout"].split("\0") if p], set(tf.TENANTS), plan)
+    apps = {}
+    for name, v in plan.items():
+        if v["mode"] == "apache":
+            continue
+        why = [r for r in (everyone, by_user.get(v["user"])) if r]
+        if name in by_vhost and not why:
+            found, why = app_servers.resolve(step, name, v, by_vhost[name], access[name])
+            if not why:
+                apps[name] = found
+        if why:
+            reasons.setdefault(name, []).extend("Passenger application: " + r for r in why)
+            plan[name]["mode"] = "apache"
+    app_blocked = sorted(n for n in reasons if n not in pool_unreadable)
+    if app_blocked and not hybrid_ports:
+        raise ValueError("Passenger application that OpenLiteSpeed cannot serve (domain must stay on Apache): "
+                         + json.dumps({n: reasons[n] for n in app_blocked})[:400])
+    for name, found in apps.items():
+        plan[name]["apps"] = found
+    if apps:
+        summary["apps"] = {n: app_servers.summary(a) for n, a in sorted(apps.items())}
     summary["hybrid_vhosts"] = sorted(n for n, v in plan.items() if v["mode"] == "apache")
-    if pool_unreadable:
-        summary["hybrid_reasons"] = {n: ["PHP-FPM pool unreadable"] for n in sorted(pool_unreadable)}
+    if reasons:
+        summary["hybrid_reasons"] = {n: reasons[n] for n in sorted(reasons)}
     # Apache's mod_php (handler "dso") runs tenant code as "nobody", the identity OLS uses to reach Apache's
     # backend ports; such a tenant could bypass OLS and forge the trusted client address (review RV-28).
     # HR-D14: only that vhost is held (no earlier generation in the lab: it stays served by Apache as before).

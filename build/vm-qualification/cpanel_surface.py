@@ -13,6 +13,8 @@ cPanel-generated httpd.conf gives every domain:
   /usr/local/cpanel/cgi-sys like Apache's ScriptAlias(Match) (cpsrvd does not run them unauthenticated).
 Proxied requests reach cpsrvd from the OLS worker (user nobody); cpsrvd honors X-Forwarded-For/Host
 only from that user, exactly as for Apache."""
+import re
+
 
 DCV = (r"^/\.well-known/(acme-challenge/[0-9a-zA-Z_-]+|cpanel-dcv/[0-9a-zA-Z_-]+|"
        r"pki-validation/[A-F0-9]{32}\.txt(\ Sectigo\ DCV)?|pki-validation/(\ Ballot169)?)$")
@@ -68,11 +70,17 @@ def guard_rules(domain):
     return [f"RewriteCond ${{{GUARD_MAP}:{domain}/%{{REMOTE_ADDR}}}} =1", f"RewriteRule {GUARD_PATHS} - [F,NC,L]"]
 
 
-def rewrite_rules(domains, activesync=True, guard=None):
+def rewrite_rules(domains, activesync=True, guard=None, technical=False):
     """Vhost-level rules evaluated before the tenant's .htaccess rules. `domains` are the vhost's
     service domains (its main or addon domains; none for a plain subdomain). `guard` is the site whose
     login guard rule is added (tenant vhosts, which declare guard_map())."""
     lines = [f"RewriteCond %{{REQUEST_URI}} {DCV}", "RewriteRule ^ - [L]"]
+    if technical:
+        # RV-44: the template's 428 for browsers without the cpanel_tech_domain cookie. OLS answers the status itself
+        # (R=428, no target) and shows the page named by the vhost's errorPage 428 (see contexts()).
+        lines += [f"RewriteCond %{{REQUEST_URI}} !{TECHNICAL_BANNER} [NC]", f"RewriteCond %{{HTTP_HOST}} {TECHNICAL_HOST} [NC]",
+                  "RewriteCond %{HTTP_COOKIE} !cpanel_tech_domain [NC]", f"RewriteCond %{{HTTP_USER_AGENT}} {TECHNICAL_BROWSERS} [NC]",
+                  "RewriteRule ^ - [L,R=428]"]
     if guard is not None:
         lines += guard_rules(guard)
     # Like Apache: upgrades go to cpsrvd's WebSocket endpoint; other service rules skip upgrades.
@@ -104,6 +112,24 @@ def rewrite_rules(domains, activesync=True, guard=None):
 
 SUSPENDED_PAGE = "/cgi-sys/suspendedpage.cgi"
 
+# cPanel's technical domains (its temporary names): the host test of its vhost template (RV-44).
+TECHNICAL_HOST = r"^(?:(?:.*\.)?cpanel\.site)$"
+TECHNICAL_HEADER = 'Header set X-Robots-Tag "noindex, nofollow"'
+# The banner page and its assets, which the template never answers with the 428 (Apache's exclusion, verbatim).
+TECHNICAL_BANNER = r"/(?:cptechdomain\.shtml|img-sys/server_misconfigured\.png|img-sys/powered_by_cpanel\.svg)$"
+# Browsers only, so APIs and CLI tools are not broken (the template's user agent test, verbatim).
+TECHNICAL_BROWSERS = "(Firefox|Seamonkey|Chrome|Chromium|Safari|OPR|Opera|Edge)"
+# The template's `Alias /cpanel-errors /var/www/html` and its ErrorDocument page (an SSI page: OLS runs .shtml).
+TECHNICAL_ALIAS = "/cpanel-errors/"
+TECHNICAL_DIR = "/var/www/html/"
+TECHNICAL_PAGE = "/cpanel-errors/cptechdomain.shtml"
+
+
+def is_technical(names):
+    """True when every name of the vhost is a technical domain (a vhost with any other name is not marked)."""
+    return bool(names) and all(re.fullmatch(TECHNICAL_HOST[1:-1], n, re.I) is not None for n in names)
+
+
 def suspension_rules(missing):
     """cPanel suspends an account's websites with RedirectMatch inside <Directory /home/<user>> and
     AllowOverride none (account_suspensions.conf): every request that maps into the account's home is
@@ -132,7 +158,7 @@ EXEMPT = "  accessControl  {\n    allow                 ALL\n  }\n  satisfy     
 # rewriting is off in the alias context itself (RV-19).
 NO_TENANT_REWRITE = "  rewrite  {\n    enable                0\n  }\n"
 
-def contexts(missing=(), unset_headers=()):
+def contexts(missing=(), unset_headers=(), technical=False):
     """DCV first so it wins over the deny context and tenant restrictions. `missing` lists alias URIs
     whose directory does not exist on the host: OLS rejects such contexts with [ERROR], while the
     request falls through to a 404 as under Apache. OLS contexts inherit the "/" context's header
@@ -156,6 +182,12 @@ def contexts(missing=(), unset_headers=()):
         headers = f"  extraHeaders            <<<END_extraHeaders\n{unset}END_extraHeaders\n" if unset else ""
         out += (f"context {uri} {{\n  type                    cgi\n  location                {location}\n"
                 f"  allowBrowse             1\n{setuid}{EXEMPT}{NO_TENANT_REWRITE}{headers}}}\n")
+    if technical:
+        # RV-44: the template's Alias and ErrorDocument 428. The page keeps the 428 status and OLS renders its SSI
+        # (host, URI, port). Every response of the domain, this one included, is marked noindex.
+        out += (f"errorPage 428 {{\n  url                     {TECHNICAL_PAGE}\n}}\n"
+                f"context {TECHNICAL_ALIAS} {{\n  location                {TECHNICAL_DIR}\n  allowBrowse             1\n"
+                f"{EXEMPT}{NO_TENANT_REWRITE}  extraHeaders            <<<END_extraHeaders\n{unset}{TECHNICAL_HEADER}\nEND_extraHeaders\n}}\n")
     headers = f"  extraHeaders            <<<END_extraHeaders\n{unset}END_extraHeaders\n" if unset else ""
     return (out + "context /cpanelwebcall/ {\n  type                    proxy\n  handler                 cpsrvd2082\n"
             f"  addDefaultCharset       off\n{EXEMPT}{NO_TENANT_REWRITE}{headers}}}\n")
@@ -244,13 +276,15 @@ def _ipv4(ip):
 
 def apache_backends(vhosts, ports):
     """Server-level proxy backends, one pair per hybrid vhost: a TLS backend connection carries the SNI of the
-    vhost that opened it, so pools are never shared between vhosts (review RV-27)."""
+    vhost that opened it, so pools are never shared between vhosts (review RV-27). No connection is kept for a second request
+    (persistConn 0): one vhost has several names and Apache answers 421 when a kept TLS connection opened for one carries a
+    request for another (RV-77); a kept connection Apache just closed also stalled requests for 20 s (RV-74)."""
     out = ""
     for name, ip in sorted(vhosts):
         for tls, port in ((False, ports[0]), (True, ports[1])):
             out += (f"extProcessor {apache_backend_name(name, tls)} {{\n    type                 proxy\n"
                     f"    address              {'https://' if tls else ''}{_ipv4(ip)}:{port}\n    maxConns             100\n"
-                    f"    initTimeout          60\n    retryTimeout         0\n    respBuffer           0\n}}\n")
+                    f"    initTimeout          60\n    retryTimeout         0\n    persistConn          0\n    respBuffer           0\n}}\n")
     return out
 
 def apache_vhost(docroot, name, ip, tls_file, error_log_dir, ports=(81, 444), secure=False, http3=True):

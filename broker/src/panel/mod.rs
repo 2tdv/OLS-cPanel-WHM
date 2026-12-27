@@ -346,6 +346,14 @@ impl Panel {
         requests::admin_status(&self.config, args)
     }
 
+    pub fn admin_apps(&self) -> Reply {
+        summary::admin_apps(&self.config, &self.summaries)
+    }
+
+    pub fn tenant_apps(&self, user: &str) -> Reply {
+        summary::tenant_apps(&self.config, &self.summaries, user)
+    }
+
     pub fn tenant_sites(&self, user: &str) -> Reply {
         summary::tenant_sites(&self.config, &self.summaries, user)
     }

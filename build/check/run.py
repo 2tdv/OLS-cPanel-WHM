@@ -83,6 +83,8 @@ subprocess.run([sys.executable, str(ROOT / "tests/deployment_texts.py"), PHP], c
 subprocess.run([PHP, "-n", str(ROOT / "tests/preview.php")], check=True)
 
 subprocess.run([sys.executable, str(ROOT / "tests/compile_replay_hybrid.py")], check=True)
+# CMP-01: Application Manager applications (Node.js, Python, Ruby) as OLS application servers, and every refusal.
+subprocess.run([sys.executable, str(ROOT / "tests/compile_replay_apps.py")], check=True)
 
 # HTTP/3 (FV-04): operator input, csf/nftables decisions and the protocol share parser in Python and PHP, the compiled QUIC
 # configuration and its opt-out, and the lab experiment's offline checks. The firewall steps of the cutover and the
@@ -116,6 +118,7 @@ print("Engine runtime unit checks passed.")
 # Production generation trees and source digests: the product equals the lab reference byte for byte.
 # `cache stats|purge` (FV-01 plugin part), `upgrade` and `php restart` against temporary trees and a scripted host.
 subprocess.run([PHP, "-n", str(ROOT / "tests/cache_upgrade.php")], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([PHP, "-n", str(ROOT / "tests/web_server_refresh.php")], check=True)
 print("Cache, upgrade and PHP restart checks passed.")
 
 # LSCache automatic cleanup (FV-01): expiry, per-site and server caps, emergency trim, link and control-file safety, young entries,
@@ -145,6 +148,8 @@ print("Login guard checks passed.")
 # PHP environment (FV-10): the applier (lsphp, OPcache, redis per EA4 PHP version, state, back-off, units), the reconciler's
 # lsphp guard and the recommended EA4 profile against temporary trees and a scripted host.
 subprocess.run([PHP, "-n", str(ROOT / "tests/htaccess_rewrite.php")], check=True, stdout=subprocess.DEVNULL)
+# CMP-02: the reconciler's reuse of unchanged .htaccess text, listings and cPanel files in the compile.
+subprocess.run([PHP, "-n", str(ROOT / "tests/htaccess_cache.php")], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([PHP, "-n", str(ROOT / "tests/php_env.php")], check=True, stdout=subprocess.DEVNULL)
 print("PHP environment checks passed.")
 subprocess.run([sys.executable, str(ROOT / "tests/ea4_profile_probe.py")], check=True)

@@ -1,4 +1,4 @@
-From 3c41b9dda5ac58789ee59b528195586cff36fea0 Mon Sep 17 00:00:00 2001
+From 92506af6de54bec5716fc788b8815ae811d013b1 Mon Sep 17 00:00:00 2001
 From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 03:25:24 +0000
 Subject: [PATCH] Add a context "satisfy" directive
@@ -15,7 +15,7 @@ sites). Accept "satisfy any|all" in context configuration.
  2 files changed, 14 insertions(+)
 
 diff --git a/src/http/httpcontext.cpp b/src/http/httpcontext.cpp
-index 4bfcfb0..d6d0d43 100644
+index 4bfcfb02..d6d0d439 100644
 --- a/src/http/httpcontext.cpp
 +++ b/src/http/httpcontext.cpp
 @@ -1488,6 +1488,19 @@ int HttpContext::config(const RewriteMapList *pMapList,
@@ -39,10 +39,10 @@ index 4bfcfb0..d6d0d43 100644
  
      getExpires().config(pContextNode,  &pRootContext.getExpires(), this);
 diff --git a/src/main/plainconf.cpp b/src/main/plainconf.cpp
-index 3239cba..4b1c61a 100644
+index a3ab17a4..a1a31a9a 100644
 --- a/src/main/plainconf.cpp
 +++ b/src/main/plainconf.cpp
-@@ -282,6 +282,7 @@ plainconfKeywords plainconf::sKeywords[] =
+@@ -284,6 +284,7 @@ plainconfKeywords plainconf::sKeywords[] =
      {"rollingsize",                              NULL},
      {"rules",                                    NULL},
      {"runonstartup",                             NULL},

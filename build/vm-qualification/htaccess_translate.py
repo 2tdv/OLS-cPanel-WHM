@@ -443,6 +443,124 @@ ESI_ON = re.compile(r"esi[ \t]*=[ \t]*\"?on", re.I)
 REWRITE_INTERNAL = re.compile(r"^(ws|wss|unix|proxy):|^[a-z][a-z0-9+.-]*://([^/?#]*@|127\.|localhost|\[|0\.0\.0\.0"
                               r"|(?![%$])[^/?#.]*([/?#]|$))", re.I)
 
+# RV-69: mod_alias Redirect, RedirectPermanent, RedirectTemp and RedirectMatch. Apache acts on the original URL in the
+# fixups phase, after the directory's mod_rewrite rules have run but before an internal rewrite takes effect, so the
+# rules are written first and accepted only next to rewrite rules that cannot redirect, refuse or change the URL.
+REDIRECT_DIRECTIVE = re.compile(r"Redirect(Permanent|Temp|Match)?(?=[ \t]|$)", re.I)
+REDIRECT_PATH = re.compile(r"/(?:[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*)?")
+REDIRECT_TARGET = re.compile(r"(?:https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~@+,:/-]*)?|/(?!/)[A-Za-z0-9._~@+,:/-]*)", re.I)
+REDIRECT_REGEX_CHARS = re.compile(r"[A-Za-z0-9._@/\\^$|()?*+\[\]-]+")
+REDIRECT_STATUS = {"permanent": 301, "temp": 302, "seeother": 303, "301": 301, "302": 302, "303": 303, "307": 307, "308": 308}
+REWRITE_EXTERNAL_FLAGS = {"r", "redirect", "f", "forbidden", "g", "gone", "pt", "passthrough"}
+
+def _external_effect(rest, litespeed):
+    """Whether a RewriteRule might redirect, refuse, or change the URL mod_alias sees (RV-69); True when it cannot be
+    parsed. An absolute-URL substitution is an implicit redirect, and R, F, G and PT act before or on the URL."""
+    m = re.match(rf"^({APACHE_ARGUMENT})[ \t]+({APACHE_ARGUMENT})(?:[ \t]+(\[[^\[\]]*\]))?$", rest)
+    if not m:
+        return not litespeed
+    substitution = m.group(2)[1:-1] if m.group(2).startswith('"') else m.group(2)
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", substitution):
+        return True
+    if m.group(3):
+        for flag in re.split(r"[ \t,]+", m.group(3)[1:-1]):
+            if flag.split("=", 1)[0].lower() in REWRITE_EXTERNAL_FLAGS:
+                return True
+    return False
+
+def _redirect_rule(uri, line):
+    """One mod_alias line as an OLS rewrite rule and the literal start of the URL paths it can match, or None."""
+    kind = REDIRECT_DIRECTIVE.match(line)
+    if (not kind or REWRITE_CONTROL.search(line) or REWRITE_ESCAPED.search(line) or REWRITE_QUOTE.search(line)
+            or "END_" in line):
+        return None
+    variant = (kind.group(1) or "").lower()
+    args = REWRITE_SPACE.split(line[kind.end():].strip(" \t"))
+    args = [] if args == [""] else args
+    status, gone = 302, False
+    if variant in ("permanent", "temp"):
+        if len(args) != 2:
+            return None
+        status = 301 if variant == "permanent" else 302
+    elif len(args) == 3:
+        status = REDIRECT_STATUS.get(args[0].lower())
+        if status is None:
+            return None
+        args = args[1:]
+    elif len(args) == 2 and args[0].lower() in ("gone", "410"):
+        if variant == "match":
+            return None
+        gone, args = True, [args[1]]
+    elif len(args) != 2:
+        return None
+    target = args[1] if len(args) > 1 else None
+    if target is not None:
+        check = re.sub(r"\$[1-9]", "_", target)
+        if ((variant != "match" and check != target) or not REDIRECT_TARGET.fullmatch(check)
+                or REWRITE_INTERNAL.search(check)):
+            return None
+    flags = "[G,L]" if gone else f"[R={status},L,QSA]"
+    if variant != "match":
+        path = args[0]
+        if not REDIRECT_PATH.fullmatch(path) or re.search(r"(^|/)\.\.?(/|$)", path):
+            return None
+        tail = "-" if gone else target + "$1"
+        if path == "/":
+            return (f"RewriteRule ^(.*)$ {tail} {flags}" if uri == "/" else None), path
+        if not path.startswith(uri) or path == uri:
+            return None
+        return f"RewriteRule ^{re.escape(path[len(uri):])}(/.*)?$ {tail} {flags}", path
+    pattern = args[0]
+    start = "^" + uri
+    if (not pattern.startswith(start) or not REDIRECT_REGEX_CHARS.fullmatch(pattern)
+            or not _regex_supported(pattern) or _inner_anchor_or_branch(pattern)):
+        return None
+    rest = pattern[len(start):]
+    if rest and rest[0] in "*+?":
+        return None
+    literal = re.match(r"[A-Za-z0-9_/@-]*", rest).group(0)
+    prefix = uri + (literal[:-1] if len(literal) < len(rest) else literal)
+    groups, i = 0, 0
+    while i < len(rest):
+        if rest[i] == "\\":
+            i += 1
+        elif rest[i] == "[":
+            i = rest.index("]", i + (2 if rest[i + 1] == "^" else 1))
+        elif rest[i] == "(":
+            groups += 1
+        i += 1
+    if any(int(ref) > groups for ref in re.findall(r"\$([1-9])", target)):
+        return None
+    return f"RewriteRule ^{rest} {target} {flags}", prefix
+
+def _redirects(uri, lines, files, blockers):
+    """RV-69: the OLS rewrite rules for one directory's mod_alias redirects, in file order (the first match wins in
+    Apache and "L" ends the rules here), or [] after a blocker. Apache matches the full URL path; the rules see the
+    path below the directory, so only a URL path inside the directory (or "/" in the document root) is accepted.
+    Other .htaccess files that could take the same requests (an ancestor with rewrite or redirect rules, a
+    subdirectory below the matched path) are a blocker, as is anything Apache reads differently from OLS."""
+    rules, prefixes = [], []
+    for line, litespeed in lines:
+        result = None if litespeed else _redirect_rule(uri, line)
+        if result is None or result[0] is None:
+            blockers.append(f"{uri}: unsupported directive {line!r}")
+            return []
+        rules.append(result[0])
+        prefixes.append(result[1])
+    for other, text in files.items():
+        other_uri = "/" + (other.strip("/") + "/" if other.strip("/") else "")
+        if other_uri == uri or not _directives(text):
+            continue
+        conflict = False
+        if uri.startswith(other_uri):
+            conflict = re.search(r"^[ \t]*(Rewrite|Redirect)", text, re.M | re.I) is not None
+        elif other_uri.startswith(uri):
+            conflict = any(other_uri.startswith(prefix) or prefix.startswith(other_uri) for prefix in prefixes)
+        if conflict:
+            blockers.append(f"{uri}: Redirect while {other_uri} has its own .htaccess that could take the same requests")
+            return []
+    return rules
+
 def _flags_safe(text, litespeed):
     """A complete "[...]" flag list without proxy/handler flags or internal targets. An environment value
     named "cache-..." drives the OLS cache module (OLS rewriteengine.cpp expandEnv: Cache-Control,
@@ -536,9 +654,10 @@ def _tagged_directives(text):
 def _is_rewrite(line, litespeed):
     return bool(REWRITE_DIRECTIVE.match(line) or (litespeed and CACHE_DIRECTIVE.match(line)))
 
-def _rewrite(uri, lines, blockers):
+def _rewrite(uri, lines, blockers, redirects=()):
     """Context rewrite settings for one directory's rewrite lines ((line, inside <IfModule LiteSpeed>)
-    pairs), or None after a blocker or when nothing remains."""
+    pairs), or None after a blocker or when nothing remains. redirects: translated mod_alias rules (RV-69),
+    written ahead of the directory's own."""
     settings, rules, engine, lookups = {}, [], None, 0
     for line, litespeed in lines:
         if "END_" in line:
@@ -580,16 +699,24 @@ def _rewrite(uri, lines, blockers):
             if not _rewrite_arguments_safe(word, rest, litespeed):
                 blockers.append(f"{uri}: unsupported {'RewriteRule' if word == 'rewriterule' else 'RewriteCond'} {line!r}")
                 return None
+            if redirects and word == "rewriterule" and _external_effect(rest, litespeed):
+                blockers.append(f"{uri}: Redirect next to a RewriteRule that may redirect, refuse or change the URL {line!r}")
+                return None
             rules.append(line)
         else:
             blockers.append(f"{uri}: unsupported rewrite directive {line!r}")
             return None
     if engine is None and lookups == len(lines):
-        return None
+        if not redirects:
+            return None
+        engine = True
     if engine is None:
         blockers.append(f"{uri}: rewrite directives without RewriteEngine")
         return None
-    return {"enable": "1" if engine else "0", **settings, "rules": rules if engine else []}
+    if engine is False and redirects:
+        blockers.append(f"{uri}: Redirect in a directory with RewriteEngine off")
+        return None
+    return {"enable": "1" if engine else "0", **settings, "rules": [*redirects, *rules] if engine else []}
 
 def _is_deny_all(lines):
     return any([l.lower() for l in lines] == [d.lower() for d in variant] for variant in DENY_ALL)
@@ -727,9 +854,12 @@ def translate(files, docroot, modules=None, root_headers=None):
         remaining = FILES.sub("", remaining)
         remaining = REWRITE_BLOCK.sub(lambda m: m.group(1), remaining)
         tagged = _tagged_directives(remaining)
+        alias_lines = [(l, ls) for l, ls in tagged if REDIRECT_DIRECTIVE.match(l)]
+        tagged = [(l, ls) for l, ls in tagged if not REDIRECT_DIRECTIVE.match(l)]
+        redirects = _redirects(uri, alias_lines, files, blockers) if alias_lines else []
         rewrite_lines = [(l, ls) for l, ls in tagged if _is_rewrite(l, ls)]
-        if rewrite_lines:
-            rewrite = _rewrite(uri, rewrite_lines, blockers)
+        if rewrite_lines or redirects:
+            rewrite = _rewrite(uri, rewrite_lines, blockers, redirects)
             if rewrite is not None:
                 props["rewrite"] = rewrite
         # (line, inside <IfModule LiteSpeed>): the same text outside the section is not LiteSpeed's.
@@ -754,6 +884,9 @@ def translate(files, docroot, modules=None, root_headers=None):
                     # path info for Apache, which names the file by its real basename.
                     regex_contexts.append(f"context exp:^{re.escape(uri)}(?!(?:[^/.]*/)*(?=[^/]*$)(?:{'|'.join(alternatives)})$) {{\n"
                                           f"  allowBrowse             0\n}}\n")
+        if redirects and (deny_lines or grants or "realm" in props):
+            # Apache checks access before the redirect; the order of OLS's access and rewrite steps is not proven.
+            blockers.append(f"{uri}: Redirect in a directory with an access restriction")
         if deny_lines:
             if allow_list:
                 pass

@@ -3,8 +3,11 @@
 # enabled and started by `ols-cpanel install --prepare` / cutover, never by the package.
 [Unit]
 Description=OLS-cPanel reconciler
-# Every privileged step goes through the broker; without it the reconciler has nothing it may do.
-Requires=ols-cpanel-broker.service
+# Every privileged step goes through the broker; without it the reconciler has nothing it may do. Wants=, not Requires=:
+# with Requires= a stop and start of the broker (soak 2026-11-27 23:04, after the host clock jumped back) stopped the
+# reconciler with it and nothing started it again, so for 31 hours no change and no suspension was applied. With Wants=
+# the reconciler keeps running while the broker restarts; its calls fail meanwhile and the next pass retries.
+Wants=ols-cpanel-broker.service
 After=ols-cpanel-broker.service
 
 [Service]
@@ -15,7 +18,8 @@ Type=simple
 User=olscpanel
 Group=olscpanel
 ExecStart=/usr/local/ols-cpanel/bin/ols-cpanel sync --watch
-Restart=on-failure
+# always: the reconciler is the product's only path for changes; any exit that was not an explicit stop is restarted.
+Restart=always
 RestartSec=5
 UMask=0077
 # A mild lower priority for the compile (soak 2026-11-17 02:25: the host's own maintenance saturated the 2 CPUs while a full

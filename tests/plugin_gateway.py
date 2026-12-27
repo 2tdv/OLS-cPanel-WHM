@@ -348,6 +348,10 @@ with tempfile.TemporaryDirectory() as temp:
     for bad in [{}, [], [True], {"enabled": "no"}, {"enabled": 0}, {"enabled": None}, {"enabled": True, "x": 1}, {"automatic": True},
                 {"unblock": "1.2.3.4"}, {"scope": "server", "digest": DIGEST}, "text"]:
         refused(post("login_guard", bad), 400, "BAD_BODY")
+    # Applications (CMP-01): a read with no argument.
+    _, _, _, calls = whm.request(query="api=apps")
+    assert [(c["op"], c["args"]) for c in calls] == [("admin.apps", None)], calls
+    refused(whm.request(query="api=apps&account=olscp-a"), 400, "BAD_QUERY")
     # HTTP/3 per domain (CMP-07): read with GET (no argument); one domain switched with exactly {domain, enabled: bool}.
     _, _, _, calls = whm.request(query="api=http3")
     assert [(c["op"], c["args"]) for c in calls] == [("admin.http3", None)], calls
@@ -499,6 +503,10 @@ with tempfile.TemporaryDirectory() as temp:
     status, _, body, calls = cpanel.request(query="api=objcache&user=olscpb&account=olscpb", user="olscpa")
     assert status == 200 and calls == [{"socket": "/run/ols-cpanel-broker/tenant.sock", "timeout": 40.0, "op": "tenant.objcache", "args": None}], calls
     refused(cpanel.request(query="api=objcache", user="olscpa", feature="off"), 403, "FEATURE_DISABLED")
+    # Applications: the view takes nothing from the request; the broker answers for the socket peer's own account.
+    status, _, body, calls = cpanel.request(query="api=apps&user=olscpb&account=olscpb", user="olscpa")
+    assert status == 200 and calls == [{"socket": "/run/ols-cpanel-broker/tenant.sock", "timeout": 5.0, "op": "tenant.apps", "args": None}], calls
+    refused(cpanel.request(query="api=apps", user="olscpa", feature="off"), 403, "FEATURE_DISABLED")
     # Traffic history: only the optional resolution and vhost, validated; the broker enforces whose vhost it is.
     status, _, body, calls = cpanel.request(query="api=history", user="olscpa")
     assert status == 200 and calls[0]["op"] == "tenant.metrics" and calls[0]["args"] is None and calls[0]["socket"].endswith("tenant.sock"), calls

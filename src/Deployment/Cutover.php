@@ -138,7 +138,8 @@ final class Cutover
             $this->record($error instanceof DeploymentError && $error->step !== '' ? $error->step : 'cutover', false, $message);
             $recovery = $this->recover($script, $unit);
             $outcome = ['result' => 'failed', 'plan' => $plan['id'], 'backup' => $id, 'error' => $message,
-                'recovery' => $recovery, 'steps' => $this->steps];
+                'recovery' => $recovery, 'steps' => $this->steps]
+                + ($error instanceof DeploymentError && isset($error->details['differences']) ? ['differences' => $error->details['differences']] : []);
             try {
                 Environment::writeFile($record, Environment::json($outcome), 0600);
             } catch (\Throwable $unwritable) {
@@ -219,9 +220,13 @@ final class Cutover
         $profile->save($this->env->profilePath());
         $this->record('profile', true, json_decode($profile->toJson(), true));
         try {
-            $activation = $this->env->activator->activate($plan['compile_sha256']);
+            $activation = $this->env->activator->activate($plan['compile_sha256'], $plan['compile_parts'] ?? null);
         } catch (\Throwable $error) {
-            throw DeploymentError::step('activate', get_class($error) . ': ' . Host::tail($error->getMessage()));
+            // RV-45: what differs from the approved plan, in the message (bounded) and in the JSON outcome.
+            $differences = $error instanceof \OlsCpanel\Events\ReconcileRefused ? $error->differences : [];
+            throw DeploymentError::step('activate', get_class($error) . ': ' . ($differences === [] ? Host::tail($error->getMessage())
+                    : substr(preg_replace('/[^\x20-\x7e]+/', ' ', $error->getMessage()) ?? '', 0, 2500)),
+                $differences === [] ? [] : ['differences' => $differences]);
         }
         if (($activation['action'] ?? null) !== 'committed') {
             throw DeploymentError::step('activate', 'activation not committed: ' . self::activationReason($activation));

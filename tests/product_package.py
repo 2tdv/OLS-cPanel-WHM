@@ -79,7 +79,8 @@ assert "/var/lib/ols-cpanel" in rw and "/run/ols-cpanel-broker" in rw and "/usr/
 assert not [d for d in broker if d.startswith("ProtectHome=")], "the broker reads and writes tenant files as the tenant"
 assert "User=olscpanel" in reconciler and "Group=olscpanel" in reconciler
 assert "ExecStart=/usr/local/ols-cpanel/bin/ols-cpanel sync --watch" in reconciler
-assert "Requires=ols-cpanel-broker.service" in reconciler and "After=ols-cpanel-broker.service" in reconciler
+assert "Wants=ols-cpanel-broker.service" in reconciler and not [d for d in reconciler if d.startswith("Requires=")]\
+       and "Restart=always" in reconciler and "After=ols-cpanel-broker.service" in reconciler
 assert "NoNewPrivileges=yes" in reconciler and "ProtectSystem=strict" in reconciler and "ProtectHome=yes" in reconciler
 assert not [d for d in reconciler if d.startswith("ReadWritePaths=")]
 # Soak 2026-11-17: the compile runs at a mild lower priority, never the idle class (suspensions must not wait without bound).

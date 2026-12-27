@@ -1,7 +1,7 @@
-From 24518aea1f9abd1a2bc499b977144e8fcacf9afc Mon Sep 17 00:00:00 2001
+From 8b1082d4515e9f037acf68cd6df7237e811c243d Mon Sep 17 00:00:00 2001
 From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
 Date: Wed, 21 Oct 2026 23:05:07 +0000
-Subject: [PATCH 1/4] Make -t fail on configuration errors
+Subject: [PATCH] Make -t fail on configuration errors
 
 The configuration test mode exited 0 even when the plain configuration
 parser rejected directives or blocks: parser errors were only queued as
@@ -17,10 +17,10 @@ log, and exit 2 only when it contains [ERROR] lines.
  3 files changed, 30 insertions(+), 2 deletions(-)
 
 diff --git a/src/main/lshttpdmain.cpp b/src/main/lshttpdmain.cpp
-index f004da0..5340198 100644
+index 330d007d..313d05fe 100644
 --- a/src/main/lshttpdmain.cpp
 +++ b/src/main/lshttpdmain.cpp
-@@ -847,6 +847,7 @@ void LshttpdMain::parseOpt(int argc, char *argv[])
+@@ -1052,6 +1052,7 @@ void LshttpdMain::parseOpt(int argc, char *argv[])
              m_noDaemon = 1;
              m_noCrashGuard = 1;
              m_iConfTestMode = 1;
@@ -28,7 +28,7 @@ index f004da0..5340198 100644
              break;
          case 'v':
              printVersion();
-@@ -945,7 +946,11 @@ int LshttpdMain::init(int argc, char *argv[])
+@@ -1150,7 +1151,11 @@ int LshttpdMain::init(int argc, char *argv[])
              return 2;
      }
      else
@@ -40,7 +40,7 @@ index f004da0..5340198 100644
  
  #ifndef IS_LSCPD
  
-@@ -1025,7 +1030,18 @@ int LshttpdMain::init(int argc, char *argv[])
+@@ -1230,7 +1235,18 @@ int LshttpdMain::init(int argc, char *argv[])
  
  #ifndef IS_LSCPD
      ret = config();
@@ -60,7 +60,7 @@ index f004da0..5340198 100644
      {
          LS_ERROR("Fatal error in configuration, exit!");
          fprintf(stderr, "[ERROR] Fatal error in configuration, shutdown!\n");
-@@ -1153,7 +1169,8 @@ int LshttpdMain::main(int argc, char *argv[])
+@@ -1358,7 +1374,8 @@ int LshttpdMain::main(int argc, char *argv[])
                  struct stat st;
                  if (fstat(fd, &st) == 0 && st.st_size > 0)
                  {
@@ -71,10 +71,10 @@ index f004da0..5340198 100644
                                                                   st.st_size,
                                                                   PROT_READ,
 diff --git a/src/main/plainconf.cpp b/src/main/plainconf.cpp
-index a26821d..4ab8e92 100644
+index f0ad75e4..4754a98a 100644
 --- a/src/main/plainconf.cpp
 +++ b/src/main/plainconf.cpp
-@@ -474,6 +474,8 @@ bool plainconf::bInited = false;
+@@ -477,6 +477,8 @@ bool plainconf::bInited = false;
  bool plainconf::bErrorLogSetup = false;
  AutoStr2 plainconf::rootPath = "";
  StringList plainconf::errorLogList;
@@ -83,7 +83,7 @@ index a26821d..4ab8e92 100644
  GPointerList plainconf::gModuleList;
  
  #ifdef ENABLE_CONF_HASH
-@@ -509,6 +511,13 @@ void plainconf::logToMem(char errorLevel, const char *format, ...)
+@@ -512,6 +514,13 @@ void plainconf::logToMem(char errorLevel, const char *format, ...)
      int ret = vsnprintf(buf + len, MAX_LOG_LINE_LENGTH - len, format, ap);
      va_end(ap);
  
@@ -98,7 +98,7 @@ index a26821d..4ab8e92 100644
          errorLogList.add(buf, ret + len);
      else
 diff --git a/src/main/plainconf.h b/src/main/plainconf.h
-index e33088a..b1bd884 100644
+index e33088ad..b1bd884f 100644
 --- a/src/main/plainconf.h
 +++ b/src/main/plainconf.h
 @@ -124,6 +124,8 @@ public:
@@ -110,3 +110,6 @@ index e33088a..b1bd884 100644
  #ifdef ENABLE_CONF_HASH
      static Str2Str2HashMap m_confFileHash;
  #endif
+-- 
+2.56.0
+

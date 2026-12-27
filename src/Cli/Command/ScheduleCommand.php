@@ -10,6 +10,9 @@ use OlsCpanel\Cli\EngineContext;
 use OlsCpanel\Cli\Output;
 use OlsCpanel\Cli\UsageError;
 use OlsCpanel\Deployment\Environment;
+use OlsCpanel\Deployment\Host;
+use OlsCpanel\Deployment\WebServerRefresh;
+use OlsCpanel\Infrastructure\Process\LocalCommandRunner;
 use OlsCpanel\Operations\Schedule;
 
 /**
@@ -74,6 +77,15 @@ final class ScheduleCommand implements Command
                 break;
             case 'run':
                 $result = $schedule->run();
+                if ($this->factory === null) {
+                    // RV-71: renew OpenLiteSpeed with a graceful reload after library updates (cPanel no longer restarts it).
+                    try {
+                        $result['web_server_refresh'] = WebServerRefresh::pass(new Host(new LocalCommandRunner()),
+                            rtrim($this->state, '/') . '/web-server-refresh.last');
+                    } catch (\Throwable $error) {
+                        $result['web_server_refresh'] = ['error' => $error->getMessage()];
+                    }
+                }
                 break;
             default:
                 $result = $schedule->view();

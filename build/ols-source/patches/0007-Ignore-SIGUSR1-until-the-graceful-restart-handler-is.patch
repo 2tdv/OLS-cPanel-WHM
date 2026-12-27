@@ -1,4 +1,4 @@
-From 2451dc41871bfcf9c2520216aadcfba613a836e5 Mon Sep 17 00:00:00 2001
+From 2100fc63e573fca142ce45a3e81b53c0605e3f9d Mon Sep 17 00:00:00 2001
 From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 10:48:13 +0000
 Subject: [PATCH] Ignore SIGUSR1 until the graceful-restart handler is
@@ -15,10 +15,10 @@ from the moment the PID file is written until the handler replaces it.
  1 file changed, 4 insertions(+)
 
 diff --git a/src/main/lshttpdmain.cpp b/src/main/lshttpdmain.cpp
-index 5340198..d410833 100644
+index 313d05fe..f71b0518 100644
 --- a/src/main/lshttpdmain.cpp
 +++ b/src/main/lshttpdmain.cpp
-@@ -1014,6 +1014,10 @@ int LshttpdMain::init(int argc, char *argv[])
+@@ -1219,6 +1219,10 @@ int LshttpdMain::init(int argc, char *argv[])
  
          if (testRunningServer() != 0)
              return 2;

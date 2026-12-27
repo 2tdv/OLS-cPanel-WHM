@@ -1,7 +1,7 @@
-From b57bbf70bf9cf993f346cf28184f93b16cd759a4 Mon Sep 17 00:00:00 2001
+From 9d338d3a37ddd7975de13f812b5e6932a9a0f452 Mon Sep 17 00:00:00 2001
 From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
 Date: Wed, 21 Oct 2026 23:05:07 +0000
-Subject: [PATCH 2/4] Accept the autoDetectCdn server directive
+Subject: [PATCH] Accept the autoDetectCdn server directive
 
 httpserver.cpp reads autoDetectCdn, but the plain configuration keyword
 table did not include it, so the setting was rejected as unsupported and
@@ -11,7 +11,7 @@ CDN ranges were always added to the trusted ACL.
  1 file changed, 1 insertion(+)
 
 diff --git a/src/main/plainconf.cpp b/src/main/plainconf.cpp
-index 4ab8e92..8802f4c 100644
+index 4754a98a..3695870f 100644
 --- a/src/main/plainconf.cpp
 +++ b/src/main/plainconf.cpp
 @@ -72,6 +72,7 @@ plainconfKeywords plainconf::sKeywords[] =
@@ -22,3 +22,6 @@ index 4ab8e92..8802f4c 100644
      {"autoindex",                                NULL},
      {"autoindexuri",                             NULL},
      {"autorestart",                              NULL},
+-- 
+2.56.0
+
