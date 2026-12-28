@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html#article", "headline": "Uninstall OLS-cPanel-WHM and Return cPanel to Apache", "description": "How to return a cPanel server to Apache with ols-cpanel apache-return and how to uninstall OLS-cPanel-WHM: dry run, what is removed, what is kept.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html", "dateModified": "2026-12-18", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Return to Apache and uninstall", "item": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html#article", "headline": "Uninstall OLS-cPanel-WHM and Return cPanel to Apache", "description": "How to return a cPanel server to Apache with ols-cpanel apache-return and how to uninstall OLS-cPanel-WHM: dry run, what is removed, what is kept.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html", "dateModified": "2026-12-28", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Return to Apache and uninstall", "item": "https://2tdv.github.io/OLS-cPanel-WHM/uninstall.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -42,9 +42,9 @@
 <h2>Return to Apache</h2>
 <p>From WHM, use the <a href="whm.html#whm-v-switch">Switch center</a>. From the command line, as root:</p>
 <div class="codeblock"><pre><code>/usr/local/ols-cpanel/bin/ols-cpanel apache-return --prepare</code></pre></div>
-<p>This checks that Apache can be rebuilt from cPanel's current configuration (not from an old copy taken on the day of installation) and shows a plan. Then run the second command with the plan id the first one printed:</p>
-<div class="codeblock"><pre><code>/usr/local/ols-cpanel/bin/ols-cpanel apache-return --execute --plan=&lt;plan id shown by the previous command&gt;</code></pre></div>
-<p>It stops OpenLiteSpeed, gives ports 80 and 443 back to Apache, removes the product's Apache port changes, include file and firewall rule if they were used, and checks every site.</p>
+<p>This changes nothing. It checks that the backup and recovery script written at the switch are intact and lists what the return will do. Then run the second command, which shows the same actions and asks you to type <code>yes</code>:</p>
+<div class="codeblock"><pre><code>/usr/local/ols-cpanel/bin/ols-cpanel apache-return --execute</code></pre></div>
+<p>It stops OpenLiteSpeed, gives ports 80 and 443 back to Apache, removes the product's Apache port changes, include file and firewall rule if they were used, and checks that Apache owns both ports and answers.</p>
 
 <h2>Uninstall</h2>
 <div class="codeblock"><pre><code>/usr/local/ols-cpanel/bin/ols-cpanel uninstall --dry-run
