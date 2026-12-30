@@ -55,6 +55,8 @@ subprocess.run([sys.executable, str(ROOT / "tests/release_tool.py")], check=True
 
 subprocess.run([sys.executable, str(ROOT / "tests/ols_ownership_probe.py")], check=True)
 
+subprocess.run([sys.executable, str(ROOT / "tests/generation_retention.py")], check=True)
+
 subprocess.run([sys.executable, str(ROOT / "tests/php_parity.py")], check=True)
 
 subprocess.run([sys.executable, str(ROOT / "tests/tenant_fixtures.py")], check=True)

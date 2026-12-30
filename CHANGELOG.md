@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.1
+
+Fixes for what the soak test of 1.0.0 found: less work and fewer disk writes on a busy server, and no error pages
+while Apache restarts.
+
+- Sites that stay on Apache behind OpenLiteSpeed no longer get `503 Service Unavailable` while Apache is stopped and
+  started (a cPanel update, a PHP version change): OpenLiteSpeed retries a refused connection to Apache for up to
+  5 seconds (OpenLiteSpeed 1.9.4-1.olscp20, product patch 0014). On the test server, 1,869 requests during an Apache
+  restart and a 4-second stop all got 200.
+- A busy server is not loaded further: while the load is high, compiles for changed site files and the hourly safety
+  compile wait for a calmer minute (at most 10 minutes). Suspensions, removals, security settings and events never wait.
+- A good configuration is no longer rolled back because the server was too busy to answer its health check in time:
+  checks that only time out are asked again (up to 30 seconds) before anything is rolled back; a wrong answer still rolls
+  back at once.
+- The broker writes about 87% less to disk (metrics are saved every 10 minutes instead of every 10 seconds), logs
+  routine calls as one summary line every 10 minutes, and removes old configuration generations (at most 20, none older
+  than 7 days, never one in use).
+- The full safety compile runs once an hour instead of every 15 minutes, and every compile names what changed.
+- Object caches are no longer emptied together in cPanel's hourly update: the product restarts an outdated cache itself,
+  one at a time and only while the server is idle.
+- A configuration superseded by a newer suspension while it was compiled is compiled again at once and reported as
+  `superseded` instead of `refused`.
+
 ## 1.0.0 — first stable release
 
 The first release for production use, after soak tests since October 2026 on 25 sites (WordPress, WooCommerce,

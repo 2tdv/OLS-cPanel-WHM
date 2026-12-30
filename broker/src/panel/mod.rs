@@ -66,6 +66,8 @@ pub struct Config {
     pub runuser: PathBuf,
     pub tail: PathBuf,
     pub find: PathBuf,
+    /// Metrics samples not yet written to the rings (history::flush).
+    pub history: history::Buffer,
 }
 
 impl Config {
@@ -86,6 +88,7 @@ impl Config {
             runuser: PathBuf::from("/usr/sbin/runuser"),
             tail: PathBuf::from("/usr/bin/tail"),
             find: PathBuf::from("/usr/bin/find"),
+            history: Default::default(),
         }
     }
 }

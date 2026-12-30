@@ -336,6 +336,97 @@ fn activation_commits_or_rolls_back_and_recovers_after_a_crash() {
     assert_eq!(journal_record(&a, &id)["recovered"], json!(true));
 }
 
+/// RV-80: g1 committed and serving, then g2 activated while health attempts answer as scripted.
+fn saturated(vhosts: &[&str], script: Vec<Option<&str>>, faults: &[(&str, Option<&str>)]) -> (TempTree, Activator<Mock>, Value) {
+    let (temp, a) = fixture(Mock::running(Some("g1")));
+    for gen in ["g1", "g2"] {
+        generation(&a, gen, Some(0), vhosts);
+        bind(&a, gen);
+    }
+    point(&a, "g1");
+    tx(&a, "t0", json!({"id": "t0", "seq": 1, "new": "g1", "previous": null, "state": "committed"}));
+    // The activation's reload serves g2, a rollback's reload g1 again.
+    a.rt.reload_script.borrow_mut().extend(["g2".to_string(), "g1".to_string()]);
+    a.rt.health_script.borrow_mut().extend(script.into_iter().map(|s| s.map(str::to_string)));
+    a.rt.faults.borrow_mut().extend(faults.iter().map(|(host, body)| ("g2".to_string(), host.to_string(), body.map(str::to_string))));
+    let out = a.activate("g2", None).unwrap();
+    (temp, a, out)
+}
+
+/// The probe's first phase asks a silent target (2 s an attempt, 0.5 s apart) until its 20 s are over.
+const FIRST_PHASE: usize = 9;
+
+fn long_attempts(a: &Activator<Mock>) -> Vec<f64> {
+    a.rt.health_timeouts.borrow().iter().copied().filter(|t| *t > 2.0).collect()
+}
+
+fn reloads(a: &Activator<Mock>) -> usize {
+    a.rt.calls().iter().filter(|c| *c == "reload").count()
+}
+
+#[test]
+fn timeouts_then_an_answer_commit_with_one_reload() {
+    let mut script = vec![None; FIRST_PHASE + 1];
+    script.push(Some("g2 site"));
+    let (_t, a, out) = saturated(&["site"], script, &[]);
+    assert_eq!((out["result"].clone(), out["load_average"].clone(), out["health_retries"].clone()), (json!("committed"), json!(14.9), json!(2)), "{out}");
+    assert_eq!(long_attempts(&a), [5.0, 10.0]);
+    assert_eq!(reloads(&a), 1);
+    assert_eq!(a.pointer().as_deref(), Some("g2"));
+    let record = journal_record(&a, out["tx"].as_str().unwrap());
+    assert_eq!(record["history"], json!(["intent", "switched", "reloaded", "committed"]));
+    assert_eq!((record["load_average"].clone(), record["health_retries"].clone()), (json!(14.9), json!(2)));
+}
+
+#[test]
+fn timeouts_on_every_try_roll_back() {
+    let (_t, a, out) = saturated(&["site"], Vec::new(), &[("site", None)]);
+    assert_eq!((out["result"].clone(), out["health_retries"].clone()), (json!("rolled_back"), json!(3)), "{out}");
+    assert_eq!(out["failing"], json!([{"vhost": "site", "got": "error: timeout"}]));
+    assert_eq!(long_attempts(&a), [5.0, 10.0, 15.0]);
+    assert_eq!(a.pointer().as_deref(), Some("g1"));
+    assert_eq!(journal_record(&a, out["tx"].as_str().unwrap())["load_average"], json!(14.9));
+}
+
+#[test]
+fn a_wrong_answer_in_a_retry_rolls_back_at_once() {
+    let mut script = vec![None; FIRST_PHASE];
+    script.push(Some("error: HTTP 404"));
+    let (_t, a, out) = saturated(&["site"], script, &[]);
+    assert_eq!((out["result"].clone(), out["health_retries"].clone()), (json!("rolled_back"), json!(1)), "{out}");
+    assert_eq!(long_attempts(&a), [5.0]);
+}
+
+#[test]
+fn a_real_failure_rolls_back_without_retries() {
+    for answer in ["error: HTTP 404", "error: URLError", "g1 site"] {
+        let (_t, a, out) = saturated(&["site"], Vec::new(), &[("site", Some(answer))]);
+        assert_eq!(out["result"], json!("rolled_back"), "{out}");
+        assert!(out.get("health_retries").is_none() && out.get("load_average").is_none(), "{out}");
+        assert!(long_attempts(&a).is_empty());
+    }
+}
+
+#[test]
+fn a_timeout_beside_a_real_failure_rolls_back_without_retries() {
+    let (_t, a, out) = saturated(&["a", "b"], Vec::new(), &[("a", None), ("b", Some("error: HTTP 404"))]);
+    assert_eq!((out["result"].clone(), out["health_retries"].clone(), out["load_average"].clone()), (json!("rolled_back"), json!(0), json!(14.9)), "{out}");
+    assert_eq!(out["failing"].as_array().unwrap().len(), 2);
+    assert!(long_attempts(&a).is_empty());
+}
+
+#[test]
+fn retries_ask_the_targets_together_and_stay_inside_their_total() {
+    let many: Vec<String> = (0..8).map(|i| format!("v{i}.test")).collect();
+    let names: Vec<&str> = many.iter().map(String::as_str).collect();
+    let faults: Vec<(&str, Option<&str>)> = names.iter().map(|n| (*n, None)).collect();
+    let (_t, a, out) = saturated(&names, Vec::new(), &faults);
+    // Eight silent targets: each try asks them all at once, so the three tries take 30 s, not 240 s.
+    assert_eq!((out["result"].clone(), out["health_retries"].clone()), (json!("rolled_back"), json!(3)), "{out}");
+    assert_eq!(long_attempts(&a).len(), 24);
+    assert!(a.rt.clock.get() < TRANSACTION_SECONDS - ROLLBACK_RESERVE, "{}", a.rt.clock.get());
+}
+
 /// Review RV-29, finding 4: 200 targets that never answer (2 s each) cannot hold a transaction past its deadline.
 #[test]
 fn transactions_have_a_total_deadline() {
@@ -569,4 +660,83 @@ fn generations_directory_is_traversable_whatever_the_umask() {
     a.ensure_dirs().unwrap();
     assert_eq!(fs::metadata(&a.paths.gen_root).unwrap().permissions().mode() & 0o777, 0o755);
     assert_eq!(fs::metadata(&a.paths.journal).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
+/// Sets a generation's age in the mock's time (now = 1000.0 unless slept).
+fn aged(a: &Activator<Mock>, gen: &str, modified: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified);
+    fs::File::open(a.gen_dir(gen)).unwrap().set_modified(time).unwrap();
+}
+
+fn present(a: &Activator<Mock>) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&a.paths.gen_root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn retention_keeps_the_newest_and_everything_still_needed() {
+    let (_t, a) = fixture(Mock::new());
+    let names: Vec<String> = (0..30).map(|i| format!("g{i:02}")).collect();
+    for (i, gen) in names.iter().enumerate() {
+        generation(&a, gen, Some(0), &["site"]);
+        aged(&a, gen, 100 + i as u64);
+        bind(&a, gen);
+    }
+    // Active g02 (rolled back to), made live over g01; g05 is the newest other committed one; g07 is unfinished.
+    point(&a, "g02");
+    tx(&a, "t1", json!({"id": "t1", "seq": 1, "new": "g02", "previous": "g01", "state": "committed"}));
+    tx(&a, "t2", json!({"id": "t2", "seq": 2, "new": "g05", "previous": "g02", "state": "committed"}));
+    tx(&a, "t3", json!({"id": "t3", "seq": 3, "new": "g07", "previous": "g03", "state": "switched"}));
+    tx(&a, "t4", json!({"id": "t4", "seq": 4, "new": "g08", "previous": "g04", "state": "aborted"}));
+    fs::create_dir_all(a.gen_dir(".staging-x")).unwrap();
+    fs::create_dir_all(a.gen_dir(".pruned-old/marker")).unwrap();
+    let removed = a.prune().unwrap();
+    let kept: Vec<&str> = vec!["g01", "g02", "g03", "g05", "g07"];
+    let mut expected: Vec<String> = kept.iter().map(|g| g.to_string()).chain((15..30).map(|i| format!("g{i:02}"))).collect();
+    expected.push(".staging-x".into());
+    expected.sort();
+    assert_eq!(present(&a), expected);
+    assert_eq!(removed.len(), 10);
+    assert!(!cat(&a.paths.validations, "g00.json").exists() && cat(&a.paths.validations, "g01.json").exists());
+    assert_eq!(a.prune().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn retention_removes_old_generations_but_not_needed_ones() {
+    let (_t, a) = fixture(Mock::new());
+    a.rt.sleep(std::time::Duration::from_secs(30 * 86400));
+    let now = a.rt.now() as u64;
+    for (gen, age) in [("active", 20 * 86400), ("previous", 19 * 86400), ("old", 8 * 86400), ("recent", 6 * 86400)] {
+        generation(&a, gen, Some(0), &["site"]);
+        aged(&a, gen, now - age);
+    }
+    point(&a, "active");
+    tx(&a, "t1", json!({"id": "t1", "seq": 1, "new": "active", "previous": "previous", "state": "committed"}));
+    assert_eq!(a.prune().unwrap(), vec!["old".to_string()]);
+    // An unreadable journal removes nothing; a held lock skips the run.
+    aged(&a, "recent", now - 9 * 86400);
+    fs::write(cat(&a.paths.journal, "bad.json"), "{broken").unwrap();
+    assert!(a.prune().is_err());
+    fs::remove_file(cat(&a.paths.journal, "bad.json")).unwrap();
+    let lock = a.lock().unwrap();
+    assert_eq!(a.prune().unwrap(), Vec::<String>::new());
+    drop(lock);
+    assert_eq!(a.prune().unwrap(), vec!["recent".to_string()]);
+}
+
+#[test]
+fn activation_applies_retention() {
+    let (_t, a) = fixture(Mock::new());
+    for i in 0..25u64 {
+        let gen = format!("old{i:02}");
+        generation(&a, &gen, Some(0), &[]);
+        aged(&a, &gen, 100 + i);
+    }
+    generation(&a, "g1", Some(0), &["a"]);
+    bind(&a, "g1");
+    *a.rt.after_reload.borrow_mut() = Some("g1".into());
+    assert_eq!(a.activate("g1", None).unwrap()["result"], json!("committed"));
+    assert_eq!(present(&a).len(), KEEP_GENERATIONS);
+    assert!(present(&a).contains(&"g1".to_string()));
 }

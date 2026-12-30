@@ -18,6 +18,7 @@ Lab prototype, not the product broker.
 
 Commands: stage <id> <src-dir> | validate <id> | activate <id> [--crash-after STEP] | recover | status
           | restrict <reason> | health [--seconds N]"""
+import concurrent.futures
 import fcntl
 import hashlib
 import http.client
@@ -36,6 +37,9 @@ import uuid
 
 STATE = "/var/lib/ols-cpanel"
 GEN_ROOT = STATE + "/generations"
+KEEP_GENERATIONS = 20
+KEEP_SECONDS = 7 * 86400
+PRUNED_PREFIX = ".pruned-"
 JOURNAL = STATE + "/journal"
 VALIDATIONS = STATE + "/validations"
 EPOCH = STATE + "/epoch.json"
@@ -48,6 +52,14 @@ MAIN_CONFIG = "/usr/local/lsws/conf/httpd_config.conf"
 MARKER_URL = "http://127.0.0.1:8097/generation"
 VALIDATOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ols_stage_validate.py")
 CRASH_POINTS = ("intent", "switched", "reloaded")
+LOADAVG = "/proc/loadavg"
+# What a health target "answers" when it gave no answer in time (TimeoutError: Python 3.10+ names it so).
+TIMED_OUT = ("error: timeout", "error: TimeoutError", "error: deadline exceeded")
+# After an activation whose failing health targets all only timed out (a saturated host, RV-80) they are asked
+# again with these per-request limits, within RETRY_SECONDS in total, RETRY_PARALLEL at once.
+RETRY_TIMEOUTS = (5, 10, 15)
+RETRY_SECONDS = 30
+RETRY_PARALLEL = 32
 # The hook's durable restriction intents (ols_events.record_intent): each is a restriction no generation has
 # applied until it is folded into the epoch (docs/product-interfaces.md, "Restriction intents").
 RESTRICTIONS = STATE + "/restrictions"
@@ -282,6 +294,47 @@ def vhost_health(gen, targets, seconds=20):
             return failing
         time.sleep(0.5)
 
+def timed_out(failure):
+    """A failing health target that gave no answer in time: not a wrong answer and not a refusal."""
+    return failure.get("got") in TIMED_OUT
+
+def load_average():
+    """The host's 1-minute load average, or None when it cannot be read."""
+    try:
+        with open(LOADAVG) as handle:
+            value = float(handle.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return value if math.isfinite(value) else None
+
+def probe_activation(gen, targets):
+    """The post-activation probe: (failing, fields). `vhost_health`, and when every failure is only a timeout, up to
+    three more tries of the failing targets with longer limits before they count (RV-80); a wrong answer or a refusal
+    ends it at once. `fields` (load_average, health_retries) is filled only when a target timed out."""
+    failing = vhost_health(gen, targets)
+    if not any(map(timed_out, failing)):
+        return failing, {}
+    fields = {"load_average": load_average(), "health_retries": 0}
+    end = time.monotonic() + RETRY_SECONDS
+    with concurrent.futures.ThreadPoolExecutor(max_workers=RETRY_PARALLEL) as pool:
+        for limit in RETRY_TIMEOUTS:
+            if not failing or not all(map(timed_out, failing)) or time.monotonic() >= end:
+                break
+            fields["health_retries"] += 1
+            answered = {f["vhost"]: f for f in failing}
+            pending = [t for t in targets if t["vhost"] in answered]
+            failing = []
+            for start in range(0, len(pending), RETRY_PARALLEL):
+                batch = pending[start:start + RETRY_PARALLEL]
+                left = min(limit, end - time.monotonic())
+                if left <= 0:
+                    failing += [answered[t["vhost"]] for t in batch]
+                    continue
+                for target, body in zip(batch, pool.map(lambda t: health_body(t, left), batch)):
+                    if body != f"{gen} {target['vhost']}":
+                        failing.append({"vhost": target["vhost"], "got": body[:120]})
+    return failing, fields
+
 def switch(gen):
     tmp = f"{STATE}/active.new-{uuid.uuid4().hex}"
     os.symlink(f"{GEN_ROOT}/{gen}", tmp)
@@ -348,6 +401,64 @@ def stage(gen, src):
     fsync_dir(GEN_ROOT)
     return {"generation": gen, "files": len(digests)}
 
+def _protected_generations():
+    """Generations that retention never removes: the active and served ones, the last committed one, the rollback
+    target of the active one, the newest other committed one, and every generation named by a transaction that has
+    not finished."""
+    current = pointer()
+    keep = {current, served()}
+    history = transactions()
+    done = [tx for tx in reversed(history) if tx.get("state") == "committed"]
+    if done:
+        keep.add(done[0]["new"])
+    keep.add(next((tx["new"] for tx in done if tx["new"] != current), None))
+    # The `previous` of the newest committed transaction that made the active generation live.
+    keep.add(next((tx.get("previous") for tx in done if tx["new"] == current), None))
+    for tx in history:
+        if tx.get("state") not in FINAL:
+            keep.update(tx.get(key) for key in ("new", "previous", "restored"))
+    return {name for name in keep if isinstance(name, str)}
+
+def prune_locked():
+    """Retention, under LOCK: at most KEEP_GENERATIONS generations and none staged more than KEEP_SECONDS ago, except
+    the protected ones (they count towards the number). Returns the removed names. An unreadable journal removes
+    nothing."""
+    keep = _protected_generations()
+    now = time.time()
+    others, present = [], 0
+    with os.scandir(GEN_ROOT) as entries:
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if entry.name.startswith(PRUNED_PREFIX):
+                shutil.rmtree(entry.path, ignore_errors=True)  # left by an interrupted pruning
+            elif entry.name.startswith("."):
+                continue
+            elif entry.name in keep:
+                present += 1
+            else:
+                others.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+    others.sort(reverse=True)
+    room = max(KEEP_GENERATIONS - present, 0)
+    removed = []
+    for position, (modified, name) in enumerate(others):
+        if position < room and now - modified <= KEEP_SECONDS:
+            continue
+        # The record goes first (without it the generation can never be activated), then the tree leaves its name
+        # at once.
+        try:
+            os.unlink(f"{VALIDATIONS}/{name}.json")
+        except OSError:
+            pass
+        gone = f"{GEN_ROOT}/{PRUNED_PREFIX}{name}"
+        try:
+            os.rename(f"{GEN_ROOT}/{name}", gone)
+        except OSError:
+            continue
+        shutil.rmtree(gone, ignore_errors=True)
+        removed.append(name)
+    return sorted(removed)
+
 def validate(gen):
     """Validate the staged tree and record the verdict for exactly this tree and binary."""
     tree = tree_sha256(gen)
@@ -396,30 +507,39 @@ def activate(gen, crash_after=None):
     with open(LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         _recover_locked()  # never start a transaction over an interrupted one (review finding 8)
-        problem = validation_problem(gen)
-        if problem:
-            return {"result": "refused", "generation": gen, "reason": problem}
-        previous = pointer()
-        tx = {"id": uuid.uuid4().hex, "seq": next_seq(), "new": gen, "previous": previous, "started": time.time()}
-        journal(tx, state="intent")
-        if crash_after == "intent":
-            os._exit(9)
-        switch(gen)
-        journal(tx, state="switched")
-        if crash_after == "switched":
-            os._exit(9)
-        code = reload()
-        journal(tx, state="reloaded", reload_exit=code)
-        if crash_after == "reloaded":
-            os._exit(9)
-        if wait_for(gen):
-            failing = vhost_health(gen, health_targets(gen))
-            if not failing:
-                journal(tx, state="committed")
-                return {"tx": tx["id"], "result": "committed", "generation": gen}
-            journal(tx, state="unhealthy", failing=failing)
-            return {"tx": tx["id"], "failing": failing, **rollback(tx)}
-        return {"tx": tx["id"], **rollback(tx)}
+        outcome = _activate_locked(gen, crash_after)
+        # Retention never changes the outcome of the activation; what could not be removed is tried again later.
+        try:
+            prune_locked()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return outcome
+
+def _activate_locked(gen, crash_after):
+    problem = validation_problem(gen)
+    if problem:
+        return {"result": "refused", "generation": gen, "reason": problem}
+    previous = pointer()
+    tx = {"id": uuid.uuid4().hex, "seq": next_seq(), "new": gen, "previous": previous, "started": time.time()}
+    journal(tx, state="intent")
+    if crash_after == "intent":
+        os._exit(9)
+    switch(gen)
+    journal(tx, state="switched")
+    if crash_after == "switched":
+        os._exit(9)
+    code = reload()
+    journal(tx, state="reloaded", reload_exit=code)
+    if crash_after == "reloaded":
+        os._exit(9)
+    if wait_for(gen):
+        failing, fields = probe_activation(gen, health_targets(gen))
+        if not failing:
+            journal(tx, state="committed", **fields)
+            return {"tx": tx["id"], "result": "committed", "generation": gen, **fields}
+        journal(tx, state="unhealthy", failing=failing, **fields)
+        return {"tx": tx["id"], "failing": failing, **fields, **rollback(tx)}
+    return {"tx": tx["id"], **rollback(tx)}
 
 def fresh_target(tx):
     """The rollback target: the previous generation, else the newest committed one, never one from an
@@ -449,11 +569,12 @@ def rollback(tx):
     served_ok = wait_for(target)
     failing = vhost_health(target, health_targets(target)) if served_ok else []
     ok = served_ok and not failing
+    if any(map(timed_out, failing)):
+        tx["rollback_load_average"] = load_average()
     # The restored generation is fresh, so serving it revives no right: only a definite failure (a wrong answer, or
     # the marker of another generation) stops it; timeouts, the spent deadline, or a running OLS whose marker could not
     # be read leave it serving, and the reconciler retries (lab 2026-12-27).
-    slow = ("error: timeout", "error: deadline exceeded")
-    inconclusive = all(f.get("got") in slow for f in failing) if served_ok else (served() is None and ols_running())
+    inconclusive = all(map(timed_out, failing)) if served_ok else (served() is None and ols_running())
     if not ok and inconclusive:
         journal(tx, state="rollback_unverified", restored=target, rollback_failing=failing)
         return {"result": "rollback_unverified", "generation": target}
@@ -592,7 +713,12 @@ def _recover_locked():
         if served() != tx["new"]:
             reload()
         targets = health_targets(tx["new"])
-        if wait_for(tx["new"]) and targets and not vhost_health(tx["new"], targets):
+        healthy = bool(wait_for(tx["new"]) and targets)
+        if healthy:
+            failing, fields = probe_activation(tx["new"], targets)
+            tx.update(fields)
+            healthy = not failing
+        if healthy:
             journal(tx, state="committed", recovered=True)
             actions.append({"tx": tx["id"], "action": "completed"})
         else:

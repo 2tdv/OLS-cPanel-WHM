@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "ols-cpanel",
-  "version": "1.0.0",
-  "product_release": 73,
-  "release_inputs_sha256": "08e8b1b70d9387ec52bfc82dedb6763512da6a63d8945ef4bac53908bb3ef742"
+  "version": "1.0.1",
+  "product_release": 74,
+  "release_inputs_sha256": "dca4397a66a34af45a6df54c25eb2c3f0240a4e0e824835a7bf50d99bee11d1d"
 }

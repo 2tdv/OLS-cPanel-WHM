@@ -457,6 +457,7 @@ new.b.test: olscpb==root==sub==b.test==/home/olscpb/new==1.2.3.4:80==1.2.3.4:443
             runuser: root.join("runuser"),
             tail: PathBuf::from("/usr/bin/tail"),
             find: PathBuf::from("/usr/bin/find"),
+            history: Default::default(),
         };
         for dir in [&config.state, &config.tls_dir, &config.suspended_dir] {
             fs::create_dir_all(dir).unwrap();

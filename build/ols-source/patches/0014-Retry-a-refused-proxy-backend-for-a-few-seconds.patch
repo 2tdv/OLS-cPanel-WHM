@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OLS-cPanel-WHM <2tdv@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:18:24 +0000
+Subject: [PATCH] Retry a refused proxy backend for a few seconds
+
+A request for a site that OpenLiteSpeed passes to a proxy backend (for
+example Apache on a cPanel server) fails with 503 when the backend is
+stopped and started: the connection is refused, and the stock recovery
+tries the backend again at once, three times within the same millisecond,
+then answers 503. A web server restart takes two or three seconds, so
+every request in that window fails although the backend is back moments
+later. retryTimeout does not help: with a value above zero it marks the
+backend bad and fails every request for that long.
+
+For proxy workers only, queue a request whose connection was refused and
+try the backend again every 250 ms, for at most 5 seconds counted from
+the first refused connection. When a connection succeeds the queued
+requests are sent as usual; when the wait is over they fail with 503 as
+before, and later requests fail at once until a connection succeeds again
+or nothing was refused for 30 seconds. Local applications (LSAPI,
+FastCGI) keep the stock behaviour, which restarts the application.
+---
+ src/extensions/extconn.cpp   |  2 +
+ src/extensions/extworker.cpp | 94 ++++++++++++++++++++++++++++++++++++
+ src/extensions/extworker.h   |  7 +++
+ 3 files changed, 103 insertions(+)
+
+diff --git a/src/extensions/extconn.cpp b/src/extensions/extconn.cpp
+index ac80324..6b29475 100644
+--- a/src/extensions/extconn.cpp
++++ b/src/extensions/extconn.cpp
+@@ -160,6 +160,7 @@ int ExtConn::connectEx(Multiplexer *pMplx)
+         init(fd, pMplx);
+         if (ret == 0)
+         {
++            m_pWorker->backendAccepted();
+             m_iState = PROCESSING;
+             onWrite();
+         }
+@@ -181,6 +182,7 @@ int ExtConn::onInitConnected()
+             errno = error;
+         return LS_FAIL;
+     }
++    m_pWorker->backendAccepted();
+     m_iState = PROCESSING;
+     if (LS_LOG_ENABLED(LOG4CXX_NS::Level::DBG_LESS))
+     {
+diff --git a/src/extensions/extworker.cpp b/src/extensions/extworker.cpp
+index 842b032..d7dd67d 100644
+--- a/src/extensions/extworker.cpp
++++ b/src/extensions/extworker.cpp
+@@ -20,8 +20,10 @@
+ #include "extrequest.h"
+ #include "localworker.h"
+ 
++#include <http/handlertype.h>
+ #include <http/httpstatuscode.h>
+ #include <http/httpvhost.h>
++#include <lsiapi/moduletimer.h>
+ #include <log4cxx/logger.h>
+ #include <lsr/ls_strtool.h>
+ #include <socket/coresocket.h>
+@@ -35,6 +37,19 @@
+ #include <stdio.h>
+ #include <unistd.h>
+ 
++// How long a proxy backend that refuses connections is waited for before its
++// requests fail with 503, and how often the connection is tried meanwhile.
++// A web server that is stopped and started (not reloaded) refuses connections
++// for a few seconds.
++#define REFUSED_HOLD_MS     5000
++#define REFUSED_RETRY_MS    250
++#define REFUSED_RESET_MS    30000
++
++static long nowMs()
++{
++    return (long)DateTime::s_curTime * 1000 + DateTime::s_curTimeUs / 1000;
++}
++
+ 
+ ExtWorker::ExtWorker(int type)
+     : HttpHandler(type)
+@@ -48,12 +63,17 @@ ExtWorker::ExtWorker(int type)
+     , m_lLastRestart(0)
+     , m_lIdleTime(0)
+     , m_iLingerConns(0)
++    , m_lRefusedSinceMs(0)
++    , m_lLastRefusedMs(0)
++    , m_iRefusedTimerId(-1)
+ {
+ }
+ 
+ 
+ ExtWorker::~ExtWorker()
+ {
++    if (m_iRefusedTimerId != -1)
++        ModTimerList::getInstance().removeTimer(m_iRefusedTimerId);
+     if (m_pConfig)
+         delete m_pConfig;
+ }
+@@ -346,6 +366,8 @@ int ExtWorker::connectionError(ExtConn *pConn, int errCode)
+         }
+         return 1;
+     }
++    if ((errCode == ECONNREFUSED) && pReq && holdRefusedReq(pReq))
++        return 1;
+     if (!pConn->getReqProcessed())
+     {
+         LS_DBG_L("[%s] No Request has been processed successfully "
+@@ -444,6 +466,78 @@ int ExtWorker::connectionError(ExtConn *pConn, int errCode)
+ }
+ 
+ 
++//return 1 when the request is queued to be tried again after a short wait:
++//a proxy backend that refuses connections is usually being restarted, and
++//the stock recovery tries it again at once, three times in a row, then
++//answers 503. The wait is bounded by REFUSED_HOLD_MS counted from the first
++//refused connection; after that, requests fail at once again until a
++//connection to the backend succeeds or nothing was refused for
++//REFUSED_RESET_MS.
++int ExtWorker::holdRefusedReq(ExtRequest *pReq)
++{
++    if (getType() != HandlerType::HT_PROXY)
++        return 0;
++    long now = nowMs();
++    // A refusal long after the last one starts a new wait, even if no
++    // connection succeeded in between (nobody asked meanwhile).
++    if (!m_lRefusedSinceMs || now - m_lLastRefusedMs > REFUSED_RESET_MS)
++        m_lRefusedSinceMs = now;
++    m_lLastRefusedMs = now;
++    int hold = (now - m_lRefusedSinceMs < REFUSED_HOLD_MS)
++               && pReq->isAlive() && pReq->isRecoverable();
++    // The timer also fails what is still queued once the wait is over.
++    if ((m_iRefusedTimerId == -1) && (hold || !m_reqQueue.empty()))
++    {
++        m_iRefusedTimerId = ModTimerList::getInstance().addTimer(
++                                REFUSED_RETRY_MS, 0, onRefusedTimer, this);
++        if (m_iRefusedTimerId < 0)
++        {
++            m_iRefusedTimerId = -1;
++            return 0;
++        }
++        if (hold)
++            LS_INFO("[%s] Connection refused, try again in %d ms!",
++                    m_pConfig->getURL(), REFUSED_RETRY_MS);
++    }
++    if (!hold)
++        return 0;
++    pReq->resetConnector();
++    pReq->suspend();
++    m_reqQueue.push_front(pReq);
++    return 1;
++}
++
++
++void ExtWorker::onRefusedTimer(const void *pWorker)
++{
++    ((ExtWorker *)pWorker)->retryRefusedReqs();
++}
++
++
++void ExtWorker::retryRefusedReqs()
++{
++    m_iRefusedTimerId = -1;
++    if (m_reqQueue.empty())
++        return;
++    if (m_lRefusedSinceMs && nowMs() - m_lRefusedSinceMs >= REFUSED_HOLD_MS)
++    {
++        LS_NOTICE("[%s] Connection still refused after %d ms!",
++                  m_pConfig->getURL(), REFUSED_HOLD_MS);
++        // The stock recovery answers each of them (503), as it would have
++        // without the wait; it does not queue them again.
++        int n = m_reqQueue.size();
++        while ((n-- > 0) && !m_reqQueue.empty())
++        {
++            ExtRequest *pReq = (ExtRequest *)m_reqQueue.pop_front();
++            if (pReq->isAlive())
++                pReq->tryRecover();
++        }
++        return;
++    }
++    processPending();
++}
++
++
+ static int onConnTimer(void *p)
+ {
+     ExtConn *pConn = (ExtConn *)(IConnection *)p;
+diff --git a/src/extensions/extworker.h b/src/extensions/extworker.h
+index cfd79ac..2fe1a68 100644
+--- a/src/extensions/extworker.h
++++ b/src/extensions/extworker.h
+@@ -57,10 +57,15 @@ class ExtWorker : public HttpHandler
+     long                m_lIdleTime;
+     int                 m_iLingerConns;
+     ReqStats            m_reqStats;
++    long                m_lRefusedSinceMs;
++    long                m_lLastRefusedMs;
++    int                 m_iRefusedTimerId;
+ 
+ 
+     void processPending();
+     void failOutstandingReqs();
++    int  holdRefusedReq(ExtRequest *pReq);
++    static void onRefusedTimer(const void *pWorker);
+ 
+ protected:
+     void setConfigPointer(ExtWorkerConfig *pConfig)
+@@ -118,6 +123,8 @@ public:
+     {   m_connPool.removeConn(pConn);     }
+     int  removeReq(ExtRequest *pReq);
+     int  processRequest(ExtRequest *pReq, int retry = 0);
++    void retryRefusedReqs();
++    void backendAccepted()      {   m_lRefusedSinceMs = 0;  }
+     virtual void onTimer();
+ 
+     void setState(int state)  {   m_iState = state;   }
+-- 
+2.56.0
+

@@ -75,6 +75,7 @@ const TENANTS = ['olscpa' => 'olstest1.example.test', 'olscpb' => 'olstest2.exam
 /** The privileged half, faked: recorded cPanel inputs, a scripted activator and a spool in memory. */
 class FakeEngine implements Engine
 {
+    public string $reason = 'scripted';
     /** @var list<string> */
     public array $log = [];
     /** @var array<string,mixed> */
@@ -120,7 +121,7 @@ class FakeEngine implements Engine
         LocalEngine::checkTree($generation, $files, $health, $epoch, $sourceSha256);
         $this->applied[] = compact('generation', 'epoch', 'sourceSha256') + ['targets' => count($health)];
         return LocalEngine::outcome($generation, $this->validation, fn(): array => ['result' => $this->activation]
-            + ($this->activation === 'committed' ? [] : ['reason' => 'scripted']));
+            + ($this->activation === 'committed' ? [] : ['reason' => $this->reason]));
     }
 
     public function status(): array
@@ -579,7 +580,7 @@ $compilesBefore = $compiles;
 // The forced interval: the digest is unchanged for FULL_COMPILE_SECONDS, the pass compiles anyway.
 $lastCompile = $now;
 $forcedLine = null;
-for ($i = 0; $i < 30 && $forcedLine === null; ++$i) {
+for ($i = 0; $i < 70 && $forcedLine === null; ++$i) {
     $now += 65;
     $line = $pass->reconcile();
     if ($line['compiled']) {
@@ -658,6 +659,92 @@ $plain->state['source_sha256'] = $plain->applied[0]['sourceSha256'];
 $plainAgain = $plainPass->reconcile();
 check($compiles === $compilesBefore + 2 && !isset($plainLine['compiled']) && $plainAgain['action'] === 'unchanged',
     'without a digest closure every pass compiles (the root CLI) and the lines are as before');
+
+// RV-81: a digest closure that returns the groups names what changed; RV-80: deferral under load; RV-75: superseded.
+$groups = ['epoch' => 'e1', 'cpanel:/var/cpanel/userdata' => 'u1', 'htaccess:olstest' => 'h1', 'product' => 'p1'];
+$partsOf = static function (Profile $profile, int $epoch) use (&$groups): array {
+    return ['digest' => hash('sha256', json_encode($groups)), 'parts' => $groups];
+};
+$reading = [0.5, 2];
+$loadNow = static function () use (&$reading): ?array {
+    return $reading;
+};
+$named = new FakeEngine($fixture['calls']);
+$namedPass = new Reconciler($named, $counting, null, $production, '/nonexistent', null, $skipClock, null,
+    static fn(): string => 'r20261022120000-0a1b2c', inputs: $partsOf, load: $loadNow);
+$namedPass->reconcile();
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$now += 65;
+check($namedPass->reconcile()['compiled'] === false, 'parts digest: an unchanged pass skips');
+$groups['htaccess:olstest'] = 'h2';
+$groups['cpanel:/var/cpanel/userdata'] = 'u2';
+$now += 65;
+$line = $namedPass->reconcile();
+check($line['compile_reason'] === 'inputs_changed' && $line['inputs_changed'] === ['cpanel:/var/cpanel/userdata', 'htaccess:olstest'],
+    'a compile for changed inputs names the changed groups (RV-81)');
+check(Reconciler::changedParts(['a' => '1'], ['b' => '2']) === ['a', 'b'], 'a group that appears or disappears counts as changed');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$now += 65;
+$namedPass->reconcile();
+// Saturated host: a change of tenant files waits, a change of the epoch or the product files does not.
+$reading = [9.0, 2];
+$groups['htaccess:olstest'] = 'h3';
+$compilesBefore = $compiles;
+$now += 65;
+$waited = $namedPass->reconcile();
+check($waited['compiled'] === false && $waited['deferred'] === 'inputs_changed' && $waited['load'] === 9.0 && $compiles === $compilesBefore,
+    'under load (9 on 2 cores) a changed .htaccess waits (RV-80)');
+$now += 65;
+check(($namedPass->reconcile()['deferred'] ?? null) === 'inputs_changed', 'and keeps waiting while the load stays high');
+$now += Reconciler::DEFER_MAX_SECONDS;
+$bounded = $namedPass->reconcile();
+check($bounded['compiled'] === true && !isset($bounded['deferred']), 'but never longer than DEFER_MAX_SECONDS');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$groups['epoch'] = 'e2';
+$now += 65;
+check($namedPass->reconcile()['compiled'] === true, 'a raised restriction epoch never waits for load');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$groups['product'] = 'p2';
+$now += 65;
+check($namedPass->reconcile()['compiled'] === true, 'a changed product file (security.json) never waits for load');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$named->events = $events;
+$now += 65;
+check($namedPass->reconcile()['compile_reason'] === 'events', 'pending events never wait for load');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$reading = [3.0, 2];
+$now += Reconciler::FULL_COMPILE_SECONDS;
+$interval = $namedPass->reconcile();
+check(($interval['deferred'] ?? null) === 'interval', 'the hourly safety compile waits while the load is above the cores (RV-81)');
+$reading = [1.0, 2];
+$now += 65;
+check($namedPass->reconcile()['compile_reason'] === 'interval', 'and runs once the load is down');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+$reading = null;
+$groups['htaccess:olstest'] = 'h4';
+$now += 65;
+check($namedPass->reconcile()['compiled'] === true, 'an unknown load never defers');
+$named->state['source_sha256'] = $named->applied[count($named->applied) - 1]['sourceSha256'];
+// RV-75: the activator refuses a generation compiled on an older epoch: superseded, counted, not a failure.
+$named->activation = 'refused';
+$named->reason = 'generation epoch 80 predates restriction epoch 81';
+$named->state['source_sha256'] = null;
+$now += 65;
+$sup = $namedPass->reconcile(true);
+check($sup['action'] === 'superseded' && $sup['superseded_total'] === 1, 'an epoch refusal is reported as superseded and counted (RV-75)');
+$named->reason = 'scripted';
+$now += 65;
+check($namedPass->reconcile(true)['action'] === 'refused', 'any other refusal stays refused');
+$named->activation = 'committed';
+$procDir = sys_get_temp_dir() . '/olsload' . getmypid();
+@mkdir($procDir);
+file_put_contents("$procDir/loadavg", "3.42 2.00 1.00 2/300 1234\n");
+file_put_contents("$procDir/stat", "cpu  1 2 3\ncpu0 1 2 3\ncpu1 1 2 3\nintr 5\n");
+check(Reconciler::systemLoad($procDir) === [3.42, 2], 'systemLoad reads the 1 minute load and the cores');
+unlink("$procDir/stat");
+check(Reconciler::systemLoad($procDir) === null, 'and is null when it cannot');
+unlink("$procDir/loadavg");
+rmdir($procDir);
 
 // The service loop emits the same line kind for a skipped pass.
 $loopEngine = new FakeEngine($fixture['calls']);
@@ -853,6 +940,13 @@ $withEarly = static fn(array $early): string => (new Events\InputDigest($earlyRu
 check($withEarly([]) === $base && $withEarly(['olscpa' => 'Accounts::suspendacct']) !== $withEarly([]),
     'RV-67: an announcement (and its expiry) changes the input digest; none leaves it unchanged');
 check($digest($runner) === $base && preg_match('/^[0-9a-f]{64}$/D', $base) === 1, 'the digest of unchanged inputs is stable');
+$groupRunner = new DigestRunner();
+$groupRunner->answers = $runner->answers;
+$grouped = (new Events\InputDigest($groupRunner, ["$digestDir/template", "$digestDir/security.json", "$digestDir/absent.json"], $demandPath))
+    ->digestParts(new Profile(true, null), 2);
+check($grouped['digest'] === $base && isset($grouped['parts']['epoch'], $grouped['parts']['product'], $grouped['parts']['cpanel:/var/cpanel/userdata'])
+    && array_filter(array_keys($grouped['parts']), static fn(string $k): bool => str_starts_with($k, 'htaccess:')) !== [],
+    'RV-81: digestParts gives the same digest and one hash per input group');
 check(count(array_keys($runner->names, 'input-htaccess-olscpa', true)) === 4 && count(array_keys($runner->names, 'input-htaccess-olscpb', true)) === 2
     && count(array_keys($runner->names, 'input-ancestor-olscpa', true)) === 2 && count(array_keys($runner->names, 'input-ancestor-olscpb', true)) === 2,
     'one listing per document root of every account and one per ancestor inside the home');

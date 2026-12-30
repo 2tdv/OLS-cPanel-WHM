@@ -200,3 +200,93 @@ with tempfile.TemporaryDirectory() as temp:
     finally:
         server.shutdown()
 print("Activator health over TLS (SNI and Host = target host, certificate unverified) checks passed.")
+
+# RV-80: a post-activation probe that only times out is retried with longer limits before it rolls back.
+import importlib
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def time(self):
+        return 1000.0 + self.now
+
+
+def saturated(script, faults, vhosts=("site",)):
+    """g2 activated over a committed g1: health attempts of g2 answer from `script` (None: timeout), then from
+    `faults` by vhost; g1 always answers. Returns (result, long limits asked, reload count, journal record)."""
+    with tempfile.TemporaryDirectory() as temp:
+        state = pathlib.Path(temp)
+        clock, serving, asked, reloads = Clock(), ["g1"], [], []
+        importlib.reload(activator)  # the checks above replaced functions of the module
+        try:
+            activator.STATE, activator.GEN_ROOT = temp, str(state / "gens")
+            activator.JOURNAL, activator.VALIDATIONS = str(state / "journal"), str(state / "validations")
+            activator.EPOCH, activator.EPOCH_HIGH = str(state / "epoch.json"), str(state / "epoch.high")
+            activator.RESTRICTIONS, activator.LOCK = str(state / "restrictions"), str(state / "lock")
+            activator.ACTIVE, activator.BINARY = str(state / "active"), str(state / "openlitespeed")
+            activator.LOADAVG = str(state / "loadavg")
+            (state / "loadavg").write_text("14.90 9.10 4.00 3/456 789\n")
+            (state / "journal").mkdir()
+            (state / "validations").mkdir()
+            (state / "openlitespeed").write_bytes(b"binary-1")
+            for gen in ("g1", "g2"):
+                tree = state / "gens" / gen
+                tree.mkdir(parents=True)
+                (tree / "EPOCH").write_text("0\n")
+                (tree / "health.json").write_text(_json.dumps(
+                    [{"vhost": v, "host": v, "url": f"http://127.0.0.1:1/{v}"} for v in vhosts]))
+                (state / f"validations/{gen}.json").write_text(_json.dumps({
+                    "generation": gen, "valid": True, "tree_sha256": activator.tree_sha256(gen),
+                    "binary_sha256": activator.file_sha256(activator.BINARY)}))
+            (state / "journal/t0.json").write_text(_json.dumps({"id": "t0", "seq": 1, "new": "g1", "state": "committed"}))
+            activator.switch("g1")
+
+            def reload():
+                serving[0] = activator.pointer()
+                reloads.append(serving[0])
+                return 0
+
+            def health_body(target, timeout=2):
+                if timeout > 2:
+                    asked.append(timeout)
+                if serving[0] == "g1":
+                    return f"g1 {target['vhost']}"
+                body = script.pop(0) if script else faults.get(target["vhost"], f"g2 {target['vhost']}")
+                if body is None:
+                    if timeout <= 2:
+                        clock.sleep(timeout)
+                    return "error: timeout"
+                return body
+
+            activator.time, activator.reload, activator.health_body = clock, reload, health_body
+            activator.served = lambda timeout=1.0: serving[0]
+            activator.running = activator.ols_running = lambda: True
+            activator.stop_serving = lambda: (_ for _ in ()).throw(AssertionError("stop"))
+            result = activator.activate("g2")
+            record = _json.loads((state / f"journal/{result['tx']}.json").read_text())
+            return result, asked, len(reloads), record
+        finally:
+            importlib.reload(activator)
+
+
+out, asked, reloads, record = saturated([None] * 10 + ["g2 site"], {})
+assert (out["result"], out["health_retries"], out["load_average"]) == ("committed", 2, 14.9), out
+assert asked == [5, 10] and reloads == 1 and record["health_retries"] == 2 and record["load_average"] == 14.9
+out, asked, reloads, record = saturated([], {"site": None})
+assert (out["result"], out["health_retries"]) == ("rolled_back", 3) and asked == [5, 10, 15] and reloads == 2, out
+assert record["load_average"] == 14.9 and record["state"] == "rolled_back"
+out, asked, _, _ = saturated([], {"site": "error: HTTP 404"})
+assert out["result"] == "rolled_back" and "health_retries" not in out and "load_average" not in out and not asked, out
+out, asked, _, _ = saturated([], {"a": None, "b": "error: URLError"}, ("a", "b"))
+assert (out["result"], out["health_retries"]) == ("rolled_back", 0) and not asked, out
+out, asked, _, _ = saturated([None] * 9 + ["error: HTTP 404"], {})
+assert (out["result"], out["health_retries"]) == ("rolled_back", 1) and asked == [5], out
+print("Saturated-host activation probe checks passed.")

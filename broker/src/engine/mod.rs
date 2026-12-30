@@ -283,6 +283,16 @@ impl Engine {
         restrictions::fold(&activator, FOLD_WAIT)
     }
 
+    /// Generation retention between activations (the broker runs it hourly): the removed names. Skipped while the
+    /// activation lock is held.
+    pub fn prune_generations(&self) -> Result<Vec<String>, String> {
+        let activator = self.activator();
+        activator.ensure_dirs().and_then(|()| activator.prune()).map_err(|e| {
+            let (code, message) = apply::activator_error(e);
+            format!("{code}: {message}")
+        })
+    }
+
     /// One round of the broker's enforcement thread (main.rs runs it every ENFORCE_PERIOD at most).
     pub fn enforcement_round(&self) -> Round {
         let activator = self.activator();

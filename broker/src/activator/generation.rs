@@ -23,6 +23,7 @@ use super::runtime::Runtime;
 use super::validate::{copytree, hex};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -62,8 +63,38 @@ pub const STOP_TIMEOUT: f64 = 20.0;
 pub const VALIDATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// What a health target "answers" when the transaction's deadline left no time to ask it (unhealthy).
 pub const DEADLINE_EXCEEDED: &str = "error: deadline exceeded";
+/// After an activation whose failing health targets all only timed out (a saturated host, RV-80) they are asked
+/// again with these per-request limits, within RETRY_SECONDS in total and the transaction's deadline.
+pub const RETRY_TIMEOUTS: [f64; 3] = [5.0, 10.0, 15.0];
+pub const RETRY_SECONDS: f64 = 30.0;
+/// Targets asked at once in a retry, so that one slow target does not use up the others' time.
+pub const RETRY_PARALLEL: usize = 32;
 /// A restriction intent is a small JSON object (docs/product-interfaces.md, "Restriction intents").
 pub const MAX_INTENT: u64 = 65536;
+/// Retention: generations kept at most, and the oldest age of an unprotected one.
+pub const KEEP_GENERATIONS: usize = 20;
+pub const KEEP_SECONDS: f64 = 7.0 * 86400.0;
+/// A generation being removed carries this name prefix, so it never looks usable.
+const PRUNED_PREFIX: &str = ".pruned-";
+
+/// A failing health target that gave no answer in time: not a wrong answer and not a refusal.
+fn timed_out(failure: &Value) -> bool {
+    matches!(failure.get("got").and_then(Value::as_str), Some("error: timeout") | Some(DEADLINE_EXCEEDED))
+}
+
+/// What the post-activation probe found; `saturation` holds the fields recorded when a target timed out.
+struct Probe {
+    failing: Vec<Value>,
+    saturation: Vec<(&'static str, Value)>,
+}
+
+/// A health target's url, host and vhost.
+fn target_fields(target: &Value) -> Result<(&str, &str, &Value)> {
+    let field = |key: &str| target.get(key).ok_or_else(|| Error::Fatal(format!("health target lacks {key:?}")));
+    let url = field("url")?.as_str().ok_or_else(|| Error::Fatal("health target url is not a string".into()))?;
+    let host = field("host")?.as_str().ok_or_else(|| Error::Fatal("health target host is not a string".into()))?;
+    Ok((url, host, field("vhost")?))
+}
 
 /// A restriction intent's file name (the spool name grammar `^[0-9]{1,24}-[0-9a-f]{32}\.json$`).
 pub fn intent_name(name: &str) -> bool {
@@ -618,10 +649,7 @@ impl<R: Runtime> Activator<R> {
         loop {
             let mut failing = Vec::new();
             for target in targets {
-                let field = |key: &str| target.get(key).ok_or_else(|| Error::Fatal(format!("health target lacks {key:?}")));
-                let url = field("url")?.as_str().ok_or_else(|| Error::Fatal("health target url is not a string".into()))?;
-                let host = field("host")?.as_str().ok_or_else(|| Error::Fatal("health target host is not a string".into()))?;
-                let vhost = field("vhost")?;
+                let (url, host, vhost) = target_fields(target)?;
                 let left = self.budget(2.0);
                 let body = if left > 0.0 { self.rt.health(url, host, Duration::from_secs_f64(left)) } else { DEADLINE_EXCEEDED.to_string() };
                 if body != format!("{gen} {}", py_str(vhost)) {
@@ -633,6 +661,48 @@ impl<R: Runtime> Activator<R> {
             }
             self.rt.sleep(Duration::from_millis(500));
         }
+    }
+
+    /// The post-activation probe: `vhost_health`, and when every failure is only a timeout, up to three more tries of
+    /// the failing targets with longer limits before they count (RV-80). A wrong answer or a refusal ends it at once.
+    fn probe_activation(&self, gen: &str, targets: &[Value]) -> Result<Probe> {
+        let mut failing = self.vhost_health(gen, targets, 20.0)?;
+        if !failing.iter().any(timed_out) {
+            return Ok(Probe { failing, saturation: Vec::new() });
+        }
+        let load = self.rt.load_average();
+        let mut retries = 0;
+        let end = self.rt.monotonic() + self.budget(RETRY_SECONDS);
+        for limit in RETRY_TIMEOUTS {
+            if failing.is_empty() || !failing.iter().all(timed_out) || self.budget(1.0).min(end - self.rt.monotonic()) <= 0.0 {
+                break;
+            }
+            retries += 1;
+            let mut pending = Vec::new();
+            for target in targets {
+                let (url, host, vhost) = target_fields(target)?;
+                if let Some(failure) = failing.iter().find(|f| f.get("vhost") == Some(vhost)) {
+                    pending.push((url, host, vhost, failure.clone()));
+                }
+            }
+            let mut still = Vec::new();
+            for batch in pending.chunks(RETRY_PARALLEL) {
+                let left = self.budget(limit).min(end - self.rt.monotonic());
+                if left <= 0.0 {
+                    still.extend(batch.iter().map(|(_, _, _, failure)| failure.clone()));
+                    continue;
+                }
+                let requests: Vec<(&str, &str)> = batch.iter().map(|(url, host, _, _)| (*url, *host)).collect();
+                let bodies = self.rt.health_many(&requests, Duration::from_secs_f64(left));
+                for ((_, _, vhost, _), body) in batch.iter().zip(bodies) {
+                    if body != format!("{gen} {}", py_str(vhost)) {
+                        still.push(json!({"vhost": vhost, "got": pystr::head(&body, 120)}));
+                    }
+                }
+            }
+            failing = still;
+        }
+        Ok(Probe { failing, saturation: vec![("load_average", json!(load)), ("health_retries", json!(retries))] })
     }
 
     /// `health [--seconds N]`: the active generation's vhost health (what the reconciler checks before
@@ -774,6 +844,104 @@ impl<R: Runtime> Activator<R> {
         Ok(json!({"generation": gen, "files": count}))
     }
 
+    /// Generations that retention never removes: the active and served ones, the last committed one, the rollback
+    /// target of the active one, the newest other committed one, and every generation named by a transaction that
+    /// has not finished.
+    fn protected_generations(&self) -> Result<HashSet<String>> {
+        let mut keep: HashSet<String> = HashSet::new();
+        let current = self.pointer();
+        keep.extend(current.clone());
+        keep.extend(self.served());
+        let history = self.transactions()?;
+        let committed: Vec<&Map<String, Value>> = history.iter().rev().filter(|t| t.get("state") == Some(&json!("committed"))).collect();
+        if let Some(last) = committed.first() {
+            keep.insert(Self::tx_new(last)?);
+        }
+        for tx in &committed {
+            let new = Self::tx_new(tx)?;
+            if Some(&new) != current.as_ref() {
+                keep.insert(new);
+                break;
+            }
+        }
+        // The `previous` of the newest committed transaction that made the active generation live.
+        for tx in &committed {
+            if Some(Self::tx_new(tx)?) == current {
+                if let Some(Value::String(previous)) = tx.get("previous") {
+                    keep.insert(previous.clone());
+                }
+                break;
+            }
+        }
+        for tx in &history {
+            if matches!(tx.get("state"), Some(Value::String(s)) if FINAL.contains(&s.as_str())) {
+                continue;
+            }
+            for key in ["new", "previous", "restored"] {
+                if let Some(Value::String(gen)) = tx.get(key) {
+                    keep.insert(gen.clone());
+                }
+            }
+        }
+        Ok(keep)
+    }
+
+    /// Retention, under LOCK: at most KEEP_GENERATIONS generations and none staged more than KEEP_SECONDS ago,
+    /// except the protected ones (they count towards the number). Returns the removed names. An unreadable journal
+    /// removes nothing.
+    pub fn prune_locked(&self) -> Result<Vec<String>> {
+        let keep = self.protected_generations()?;
+        let now = self.rt.now();
+        let mut others: Vec<(f64, String)> = Vec::new();
+        let mut present = 0usize;
+        for entry in fs::read_dir(&self.paths.gen_root).map_err(fatal(&self.paths.gen_root))?.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(meta) = entry.metadata() else { continue }; // never through a link
+            if !meta.is_dir() {
+                continue;
+            }
+            if name.starts_with(PRUNED_PREFIX) {
+                let _ = fs::remove_dir_all(entry.path()); // left by an interrupted pruning
+                continue;
+            }
+            if name.starts_with('.') {
+                continue;
+            }
+            if keep.contains(&name) {
+                present += 1;
+                continue;
+            }
+            let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64());
+            others.push((modified, name));
+        }
+        others.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.1.cmp(&a.1)));
+        let room = KEEP_GENERATIONS.saturating_sub(present);
+        let mut removed = Vec::new();
+        for (position, (modified, name)) in others.into_iter().enumerate() {
+            if position < room && now - modified <= KEEP_SECONDS {
+                continue;
+            }
+            // The record goes first (without it the generation can never be activated), then the tree leaves its
+            // name at once.
+            let _ = fs::remove_file(cat(&self.paths.validations, &format!("{name}.json")));
+            let gone = cat(&self.paths.gen_root, &format!("{PRUNED_PREFIX}{name}"));
+            if fs::rename(self.gen_dir(&name), &gone).is_ok() {
+                let _ = fs::remove_dir_all(&gone);
+                removed.push(name);
+            }
+        }
+        removed.sort();
+        Ok(removed)
+    }
+
+    /// `prune_locked` when the activation lock is free; nothing otherwise (the next activation prunes).
+    pub fn prune(&self) -> Result<Vec<String>> {
+        match self.lock_within(0.0)? {
+            Some(_lock) => self.prune_locked(),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Validate the staged tree and record the verdict for exactly this tree and binary.
     pub fn validate(&self, gen: &str) -> Result<Value> {
         let tree = self.tree_sha256(gen)?;
@@ -854,6 +1022,13 @@ impl<R: Runtime> Activator<R> {
         let _lock = self.lock()?;
         let _deadline = self.deadline_in(TRANSACTION_SECONDS);
         self.recover_locked()?; // never start a transaction over an interrupted one (review finding 8)
+        let outcome = self.activate_locked(gen, crash_after)?;
+        // Retention never changes the outcome of the activation; what could not be removed is tried again later.
+        let _ = self.prune_locked();
+        Ok(outcome)
+    }
+
+    fn activate_locked(&self, gen: &str, crash_after: Option<&str>) -> Result<Value> {
         if let Some(problem) = self.validation_problem(gen)? {
             return Ok(json!({"result": "refused", "generation": gen, "reason": problem}));
         }
@@ -884,15 +1059,22 @@ impl<R: Runtime> Activator<R> {
         if self.wait_for(gen, 20.0) {
             // Python iterates health_targets(gen) directly: a vanished health.json is a crash there.
             let targets = self.health_targets(gen).ok_or_else(|| Error::Fatal(format!("{gen}: health.json vanished")))?;
-            let failing = self.vhost_health(gen, &targets, 20.0)?;
-            if failing.is_empty() {
-                self.journal(&mut tx, vec![("state", json!("committed"))])?;
-                return Ok(json!({"tx": id, "result": "committed", "generation": gen}));
-            }
-            drop(forward);
-            self.journal(&mut tx, vec![("state", json!("unhealthy")), ("failing", json!(failing))])?;
+            let Probe { failing, saturation } = self.probe_activation(gen, &targets)?;
             let mut out = Map::new();
             out.insert("tx".into(), id);
+            out.extend(saturation.iter().map(|(key, value)| (key.to_string(), value.clone())));
+            if failing.is_empty() {
+                let mut fields = vec![("state", json!("committed"))];
+                fields.extend(saturation);
+                self.journal(&mut tx, fields)?;
+                out.insert("result".into(), json!("committed"));
+                out.insert("generation".into(), json!(gen));
+                return Ok(Value::Object(out));
+            }
+            drop(forward);
+            let mut fields = vec![("state", json!("unhealthy")), ("failing", json!(failing))];
+            fields.extend(saturation);
+            self.journal(&mut tx, fields)?;
             out.insert("failing".into(), json!(failing));
             out.extend(self.rollback(&mut tx)?);
             return Ok(Value::Object(out));
@@ -963,13 +1145,15 @@ impl<R: Runtime> Activator<R> {
             Vec::new()
         };
         let ok = served && failing.is_empty();
+        if failing.iter().any(timed_out) {
+            tx.insert("rollback_load_average".into(), json!(self.rt.load_average()));
+        }
         // The restored generation is fresh (compiled with the current restrictions), so serving it can revive no
         // right; stopping only turns a slow host into an outage (lab 2026-12-27: health checks timed out while the
         // host was saturated, both generations counted as failed and OLS was stopped). Only a definite failure (a
         // wrong answer, or the marker of another generation) stops it; timeouts, the spent deadline, or a running
         // OLS whose marker could not be read leave it serving, and the reconciler retries.
-        let slow = |f: &Value| matches!(f.get("got").and_then(Value::as_str), Some("error: timeout") | Some(DEADLINE_EXCEEDED));
-        let inconclusive = if served { failing.iter().all(slow) } else { self.served().is_none() && self.ols_running() };
+        let inconclusive = if served { failing.iter().all(timed_out) } else { self.served().is_none() && self.ols_running() };
         if !ok && inconclusive {
             self.journal(tx, vec![("state", json!("rollback_unverified")), ("restored", json!(target)), ("rollback_failing", json!(failing))])?;
             return Ok(as_map(json!({"result": "rollback_unverified", "generation": target})));
@@ -1215,11 +1399,19 @@ impl<R: Runtime> Activator<R> {
                 self.reload();
             }
             let targets = self.health_targets(&new);
+            let mut saturation = Vec::new();
             let healthy = self.wait_for(&new, 20.0)
                 && match &targets {
-                    Some(targets) => self.vhost_health(&new, targets, 20.0)?.is_empty(),
+                    Some(targets) => {
+                        let probe = self.probe_activation(&new, targets)?;
+                        saturation = probe.saturation;
+                        probe.failing.is_empty()
+                    }
                     None => false,
                 };
+            for (key, value) in saturation {
+                history[position].insert(key.to_string(), value);
+            }
             if healthy {
                 self.journal(&mut history[position], vec![("state", json!("committed")), ("recovered", json!(true))])?;
                 actions.push(json!({"tx": id, "action": "completed"}));

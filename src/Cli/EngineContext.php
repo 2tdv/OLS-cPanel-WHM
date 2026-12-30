@@ -172,8 +172,9 @@ final class EngineContext
                     => (new BuilderCompilation($cache->wrap($paced)))->compile($profile->hybridPorts), null, null, $this->profilePath, $lock, deploymentLockPath: "{$this->state}/deployment.lock",
                 php: new LsphpGuard(stateRoot: $this->state, trigger: self::phpEnvironmentTrigger($engine)),
                 planSeen: self::hybridTrustTrigger($engine),
-                inputs: $skipUnchanged ? \Closure::fromCallable((new InputDigest($engine, cache: $cache))->digest(...)) : null,
-                nudge: $skipUnchanged ? HtaccessNudge::reader() : null);
+                inputs: $skipUnchanged ? \Closure::fromCallable((new InputDigest($engine, cache: $cache))->digestParts(...)) : null,
+                nudge: $skipUnchanged ? HtaccessNudge::reader() : null,
+                load: $skipUnchanged ? static fn(): ?array => Reconciler::systemLoad() : null);
     }
 
     /**

@@ -16,6 +16,7 @@ pub const PROCESS_PATTERN: &str = "^openlitespeed \\(lshttpd";
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The HTTPS health client: the broker has no TLS library (review RV-29, finding 12).
 pub const CURL: &str = "/usr/bin/curl";
+pub const LOADAVG: &str = "/proc/loadavg";
 /// What a TLS health request may print (the body counts up to 4096 bytes, like `ols_generation.health_body`).
 const MAX_CURL_OUTPUT: usize = 1 << 20;
 /// The output of systemctl, pgrep and pkill is discarded; anything larger than this is not theirs.
@@ -38,6 +39,12 @@ pub trait Runtime {
     /// address with `host` as the SNI name and the Host header, without certificate verification or redirects;
     /// only a 200 answer passes its body (`ols_generation.health_body`).
     fn health(&self, url: &str, host: &str, timeout: Duration) -> String;
+    /// `health` of every (url, host), answers in the same order; the production runtime asks them all at once.
+    fn health_many(&self, requests: &[(&str, &str)], timeout: Duration) -> Vec<String> {
+        requests.iter().map(|(url, host)| self.health(url, host, timeout)).collect()
+    }
+    /// The host's 1-minute load average, when it can be read.
+    fn load_average(&self) -> Option<f64>;
     fn sleep(&self, duration: Duration);
     /// Wall clock, seconds since the epoch (`time.time()`).
     fn now(&self) -> f64;
@@ -60,11 +67,13 @@ pub struct SystemRuntime {
     started: Instant,
     /// The HTTPS health client (tests substitute a script).
     pub curl: PathBuf,
+    /// The load average record (tests substitute a file).
+    pub loadavg: PathBuf,
 }
 
 impl SystemRuntime {
     pub fn new() -> SystemRuntime {
-        SystemRuntime { started: Instant::now(), curl: PathBuf::from(CURL) }
+        SystemRuntime { started: Instant::now(), curl: PathBuf::from(CURL), loadavg: PathBuf::from(LOADAVG) }
     }
 }
 
@@ -109,6 +118,17 @@ impl Runtime for SystemRuntime {
             Ok(Response { status, .. }) => format!("error: HTTP {status}"),
             Err(name) => format!("error: {name}"),
         }
+    }
+
+    fn health_many(&self, requests: &[(&str, &str)], timeout: Duration) -> Vec<String> {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = requests.iter().map(|&(url, host)| scope.spawn(move || self.health(url, host, timeout))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| "error: OSError".into())).collect()
+        })
+    }
+
+    fn load_average(&self) -> Option<f64> {
+        std::fs::read_to_string(&self.loadavg).ok()?.split_whitespace().next()?.parse().ok().filter(|l: &f64| l.is_finite())
     }
 
     fn sleep(&self, duration: Duration) {
@@ -241,6 +261,9 @@ impl Runtime for NullRuntime {
     fn health(&self, url: &str, _host: &str, _timeout: Duration) -> String {
         // As with no server listening: urllib wraps the refusal (URLError), the TLS connection raises it.
         if url.starts_with("https://") { "error: ConnectionRefusedError" } else { "error: URLError" }.into()
+    }
+    fn load_average(&self) -> Option<f64> {
+        None
     }
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
@@ -442,6 +465,18 @@ mod tests {
             String::from_utf8_lossy(&request).into_owned()
         });
         (port, handle)
+    }
+
+    #[test]
+    fn load_average_is_the_first_field_of_its_file() {
+        let temp = crate::activator::testutil::TempTree::new();
+        let mut rt = SystemRuntime::new();
+        rt.loadavg = temp.path().join("loadavg");
+        assert_eq!(rt.load_average(), None);
+        std::fs::write(&rt.loadavg, "14.90 9.10 4.00 3/456 789\n").unwrap();
+        assert_eq!(rt.load_average(), Some(14.9));
+        std::fs::write(&rt.loadavg, "").unwrap();
+        assert_eq!(rt.load_average(), None);
     }
 
     #[test]

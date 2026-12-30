@@ -26,14 +26,14 @@ use ols_cpanel_broker::panel::{self, hex, jobs, now, random_hex, summary, valid_
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -119,6 +119,7 @@ struct State {
     engine_connections: AtomicUsize,
     tenant_per_uid: Mutex<HashMap<u32, u32>>,
     status: Mutex<Option<(Instant, Value)>>,
+    quiet: Mutex<Quiet>,
     engine: Engine,
     panel: Panel,
 }
@@ -538,6 +539,104 @@ fn log_safe(value: &str) -> String {
     value.chars().take(64).map(|c| if c.is_ascii_graphic() { c } else { '?' }).collect()
 }
 
+/// Routine successful calls of the reconciler are counted instead of logged one by one (RV-73: they were about
+/// 177,000 journal lines a day) and reported every QUIET_PERIOD seconds.
+const QUIET_PERIOD: u64 = 600;
+
+struct Quiet {
+    since: u64,
+    counts: BTreeMap<&'static str, u64>,
+}
+
+impl Quiet {
+    fn new(since: u64) -> Quiet {
+        Quiet { since, counts: BTreeMap::new() }
+    }
+
+    fn count(&mut self, op: &'static str) {
+        *self.counts.entry(op).or_insert(0) += 1;
+    }
+
+    /// The summary line when the period is over (or `force`, when the broker stops), starting the next period.
+    fn summary(&mut self, at: u64, force: bool) -> Option<String> {
+        let seconds = at.saturating_sub(self.since);
+        if !force && seconds < QUIET_PERIOD {
+            return None;
+        }
+        self.since = at;
+        let counts = std::mem::take(&mut self.counts);
+        if counts.is_empty() {
+            return None;
+        }
+        let calls: Vec<String> = counts.iter().map(|(op, n)| format!("{op}={n}")).collect();
+        Some(format!("{at} socket=engine summary seconds={seconds} ok {}", calls.join(" ")))
+    }
+}
+
+/// The operation's name when this reply is routine: a successful engine call that changed nothing and found
+/// nothing to report. Everything else (every failure, refusal and change) is logged by itself.
+fn routine(socket: Socket, op: &str, reply: &Value) -> Option<&'static str> {
+    if socket != Socket::Engine || reply["ok"] != json!(true) {
+        return None;
+    }
+    let empty = |value: &Value| value.as_array().map_or(false, |a| a.is_empty());
+    let result = &reply["result"];
+    match op {
+        "engine.events" => Some("engine.events"),
+        "engine.run" => Some("engine.run"),
+        "engine.status" => Some("engine.status"),
+        "engine.restrictions_fold" if empty(&result["folded"]) => Some("engine.restrictions_fold"),
+        "engine.enforce" if result.get("result") == Some(&Value::Null) => Some("engine.enforce"),
+        "engine.health" if empty(&result["failing"]) => Some("engine.health"),
+        _ => None,
+    }
+}
+
+fn log_summary(state: &State, force: bool) {
+    let line = state.quiet.lock().unwrap_or_else(|p| p.into_inner()).summary(now(), force);
+    if let Some(line) = line {
+        eprintln!("{line}");
+    }
+}
+
+/// The write end of the pipe the SIGTERM handler wakes `stop_on_term` with.
+static TERM_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn term(_signal: libc::c_int) {
+    // SAFETY: write is async-signal-safe; the descriptor stays open for the life of the process.
+    unsafe { libc::write(TERM_PIPE.load(Ordering::SeqCst), b"t".as_ptr().cast(), 1) };
+}
+
+/// On SIGTERM (stop, restart, upgrade, reboot) the collected metrics samples and call counts are written, then the
+/// process ends by the same signal. A handler (not a blocked mask) so that child processes keep the default.
+fn stop_on_term(state: Arc<State>) {
+    let mut ends = [0; 2];
+    // SAFETY: a two-element array for pipe2; sigaction with a zeroed, then filled, structure.
+    unsafe {
+        if libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return;
+        }
+        TERM_PIPE.store(ends[1], Ordering::SeqCst);
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = term as extern "C" fn(libc::c_int) as usize;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    }
+    thread::spawn(move || {
+        let mut byte = 0u8;
+        // SAFETY: reads one byte into a local; the handler is reset before the signal is raised again.
+        unsafe {
+            while libc::read(ends[0], (&mut byte as *mut u8).cast(), 1) != 1 {}
+            if let Err(e) = panel::history::flush(&state.panel.config, None) {
+                eprintln!("{} metrics history: {}", now(), log_safe(&e));
+            }
+            log_summary(&state, true);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::raise(libc::SIGTERM);
+        }
+    });
+}
+
 fn handle(state: &State, socket: Socket, peer: &Peer, stream: &mut UnixStream) -> Value {
     if socket == Socket::Admin && peer.uid != 0 {
         return error("", "FORBIDDEN", "the admin socket is root-only");
@@ -589,8 +688,11 @@ fn handle(state: &State, socket: Socket, peer: &Peer, stream: &mut UnixStream) -
     let id = request.id.clone();
     let op = log_safe(&request.op);
     let reply = dispatch(state, socket, peer, request);
-    eprintln!("{} socket={} uid={} pid={} id={} op={} ok={}", now(), socket.name(), peer.uid, peer.pid,
-              log_safe(&id), op, reply["ok"]);
+    match routine(socket, &op, &reply) {
+        Some(name) => state.quiet.lock().unwrap_or_else(|p| p.into_inner()).count(name),
+        None => eprintln!("{} socket={} uid={} pid={} id={} op={} ok={}", now(), socket.name(), peer.uid, peer.pid,
+                          log_safe(&id), op, reply["ok"]),
+    }
     reply
 }
 
@@ -689,9 +791,20 @@ fn sampler(state: Arc<State>) {
             Err(_) => {}
         }
         rounds += 1;
+        if rounds % panel::history::FLUSH_EVERY == 0 {
+            if let Err(e) = panel::history::flush(&state.panel.config, None) {
+                eprintln!("{} metrics history: {}", at, log_safe(&e));
+            }
+        }
         if rounds % panel::history::PRUNE_EVERY == 0 {
             panel::history::prune(&state.panel.config, at);
+            match state.engine.prune_generations() {
+                Ok(removed) if !removed.is_empty() => eprintln!("{} generations pruned: {}", at, removed.len()),
+                Ok(_) => {}
+                Err(e) => eprintln!("{} generations pruning: {}", at, log_safe(&e)),
+            }
         }
+        log_summary(&state, false);
         let interval = panel::history::SAMPLE_INTERVAL;
         thread::sleep(Duration::from_secs(interval - now() % interval));
     }
@@ -764,6 +877,7 @@ fn main() {
         engine_connections: AtomicUsize::new(0),
         tenant_per_uid: Mutex::new(HashMap::new()),
         status: Mutex::new(None),
+        quiet: Mutex::new(Quiet::new(now())),
         engine: Engine::new(Config::production()),
         panel: Panel::new(panel_config, jobs::Limits::default()),
     });
@@ -771,6 +885,7 @@ fn main() {
     state.panel.jobs.recover();
     let enforcement_state = Arc::clone(&state);
     thread::spawn(move || enforcement(enforcement_state));
+    stop_on_term(Arc::clone(&state));
     let sampler_state = Arc::clone(&state);
     thread::spawn(move || sampler(sampler_state));
     let admin = listen(&format!("{dir}/admin.sock"), 0o600, None);
@@ -824,6 +939,7 @@ mod tests {
             engine_connections: AtomicUsize::new(0),
             tenant_per_uid: Mutex::new(HashMap::new()),
             status: Mutex::new(None),
+            quiet: Mutex::new(Quiet::new(0)),
             engine: Engine::new(Config {
                 state: none.clone(),
                 ols_binary: none.clone(),
@@ -851,6 +967,7 @@ mod tests {
             runuser: root.join("runuser"),
             tail: PathBuf::from("/usr/bin/tail"),
             find: PathBuf::from("/usr/bin/find"),
+            history: Default::default(),
         }
     }
 
@@ -884,6 +1001,39 @@ mod tests {
                                    "generation.list", "doctor.report", "job.list", "job.status", "cap.issue", "cap.execute", "cache.stats",
                                    "admin.cache_limits", "admin.objcache", "admin.login_guard", "admin.http3", "php.status", "admin.requests", "admin.request_status", "admin.audit", "admin.notify", "admin.notify_set", "admin.notify_test",
                                    "admin.schedule", "admin.schedule_add", "admin.schedule_cancel", "admin.update", "admin.bundle"];
+
+    #[test]
+    fn only_routine_successful_engine_calls_are_counted() {
+        let ok = |result: Value| json!({"ok": true, "result": result});
+        let failed = json!({"ok": false, "error": {"code": "FORBIDDEN"}});
+        for (op, result) in [("engine.events", json!({"pending": []})), ("engine.run", json!({"exit_code": 1})),
+                             ("engine.status", json!({})), ("engine.restrictions_fold", json!({"folded": [], "epoch": null})),
+                             ("engine.enforce", json!({"result": null})), ("engine.health", json!({"failing": []}))] {
+            assert_eq!(routine(Socket::Engine, op, &ok(result)), Some(op));
+            assert_eq!(routine(Socket::Engine, op, &failed), None, "{op}");
+            assert_eq!(routine(Socket::Admin, op, &ok(json!({}))), None, "{op}");
+        }
+        for (op, result) in [("engine.restrictions_fold", json!({"folded": ["x.json"], "epoch": 2})),
+                             ("engine.enforce", json!({"result": "stopped"})), ("engine.enforce", json!({"result": "within-grace"})),
+                             ("engine.health", json!({"failing": [{"vhost": "a", "got": "x"}]})), ("engine.apply", json!({})),
+                             ("engine.recover", json!({})), ("engine.events_done", json!({})),
+                             ("engine.events_quarantine", json!({}))] {
+            assert_eq!(routine(Socket::Engine, op, &ok(result)), None, "{op}");
+        }
+    }
+
+    #[test]
+    fn counted_calls_are_summarised_once_a_period() {
+        let mut quiet = Quiet::new(1000);
+        quiet.count("engine.run");
+        quiet.count("engine.events");
+        quiet.count("engine.run");
+        assert_eq!(quiet.summary(1000 + QUIET_PERIOD - 1, false), None);
+        assert_eq!(quiet.summary(1600, false).unwrap(), "1600 socket=engine summary seconds=600 ok engine.events=1 engine.run=2");
+        assert_eq!(quiet.summary(2200, false), None, "an idle period says nothing");
+        quiet.count("engine.run");
+        assert_eq!(quiet.summary(2205, true).unwrap(), "2205 socket=engine summary seconds=5 ok engine.run=1");
+    }
 
     #[test]
     fn operations_stay_on_their_socket() {

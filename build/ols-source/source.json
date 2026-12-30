@@ -20,7 +20,8 @@
     "0010-Send-the-client-address-to-proxy-backends-in-a-heade.patch",
     "0011-Use-a-configured-shared-memory-directory-alone.patch",
     "0012-Keep-the-runtime-directory-in-application-socket-names.patch",
-    "0013-Do-not-let-static-files-bypass-ModSecurity.patch"
+    "0013-Do-not-let-static-files-bypass-ModSecurity.patch",
+    "0014-Retry-a-refused-proxy-backend-for-a-few-seconds.patch"
   ],
   "third_party_patches": [
     "0001-Link-curl-configure-checks-with-libstdc.patch",
@@ -32,6 +33,6 @@
     "sha256": "7ae498cea2989e56be0c298fd9ed9edeed6a2afbc4cdadb04f28c252da2f0cb9",
     "python": "python3.9"
   },
-  "product_release": 19,
-  "release_inputs_sha256": "2f586667736b4fbd35c86e6ffd15a593c7e1c545270388f0bb817fe980cff28b"
+  "product_release": 20,
+  "release_inputs_sha256": "2cfef3ad0d6510758d4cf224199eeb88026884a94bc5b60c6a7bb4f75d0ef4fb"
 }

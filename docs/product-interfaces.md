@@ -51,6 +51,11 @@ Replies may be up to 32 MiB (compiler inputs). The caller identity is the peer U
 
 ### Engine socket (`engine.sock`, peer UID 0 or `olscpanel`)
 
+Log: the broker writes one journal line for every failed or refused call and every call that changes or reports something.
+Successful routine calls (`engine.run`, `engine.events`, `engine.status`, an `engine.health` with nothing failing, an
+`engine.restrictions_fold` that folded nothing, an `engine.enforce` with nothing to do) are counted and reported every 10 minutes
+as `<time> socket=engine summary seconds=600 ok engine.events=<n> engine.run=<n> ...` (RV-73).
+
 | Operation | Arguments | Result |
 |---|---|---|
 | `engine.run` | `{"name": text, "argv": [text, ...]}` | `{"exit_code": int, "stdout": text, "stderr": text}`. Runs argv without a shell, `env` `PATH=/usr/bin:/bin:/usr/sbin LANG=C LC_ALL=C`, 120 s limit, output capped at 16 MiB (refused, not truncated, above it). argv must match the allowlist below exactly; anything else is `FORBIDDEN`. |
@@ -189,7 +194,7 @@ commands add `"command"` and their details). `hook` is the one exception: it alw
 | `install --preview --plan=<id>` | CMP-03, before the switch: how OpenLiteSpeed would answer every site compared with Apache, with Apache serving and nothing changed ("Preview before the switch"). Exit 0 when the preview ran (differences are results, not errors), 1 when it was refused or the server could not be started. |
 | `install --cutover --plan=<id> [--yes]` | Under the deployment lock: the plan read again and required unchanged since the approval, its full compile digest (configuration and referenced files) checked, and checked again immediately before the first host change; backups and `recover.sh`, recovery timer, hooks registered, hybrid changes (tweaks, `mod_remoteip` include, nftables table, Apache restarted on 81/444 and verified) in every default plan, with or without hybrid vhosts (only `--native` plans skip them), Apache off 80/443, `profile.json`, the activation of exactly the plan's digest (`ConfigurationActivator::activate(digest)` refuses any other compile), OLS started, health of every vhost, `cutover.json` written, then the timer disarmed and its recovery service verified stopped; any failure (the record and the disarm included) runs `recover.sh`. |
 | `apache-return --prepare \| --execute [--yes]` | Runs the latest backup's `recover.sh` (OLS stopped, Apache restored and verified, profile removed), then the CLI removes the hook registrations (`recover.sh` does not depend on the product). `--execute` takes the deployment lock after the approval (waiting up to 900 s for a running reconcile pass), selects and validates the backup again under it and refuses one other than the approved; the recovery timer is disarmed only after Apache is verified serving, otherwise kept or armed again (10 min). |
-| `sync [--watch] [--interval=N] [--force]` | Reconcile once (or as the service loop, with the 5 s enforcement thread). Runs as `olscpanel` through `engine.sock`, or as root directly. The service loop compiles only when a source changed (RV-48): before compiling, a pass takes the metadata digest of the compile's inputs (`Events\InputDigest`: the profile and epoch, the product input files, cPanel's userdata, accounts, certificates, PHP handlers, Apache and ModSecurity files, the EasyApache PHP trees, the tenants' `.htaccess` files by path, type, inode, size, mtime and ctime, the IPv6 addresses and the automatic PHP limits) and, when it equals the one of the pass that produced the active generation, reports `{"action": "unchanged", "compiled": false}` without compiling. Every compiling pass reports `"compiled": true` and `"compile_reason"` (`no_baseline`, `events`, `inputs_changed`, `interval`, `transient`, `generation_changed`, `unhealthy`, `inputs_unavailable`, `forced`). It compiles anyway at least every 15 minutes (`Reconciler::FULL_COMPILE_SECONDS`, for what the digest cannot see: the root-owned `.htaccess` above the homes, the global alias directories), after a pass that failed, while events are pending, and after a pass that met an unreadable `.htaccess` or PHP-FPM pool or kept an lsphp back. A single pass (no `--watch`) always compiles. The service loop also runs a pass at once (`"trigger": "htaccess_watch"`) when the tenant `.htaccess` watch's token changed, at most 6 such passes a minute ("Fast .htaccess changes", CMP-02). |
+| `sync [--watch] [--interval=N] [--force]` | Reconcile once (or as the service loop, with the 5 s enforcement thread). Runs as `olscpanel` through `engine.sock`, or as root directly. The service loop compiles only when a source changed (RV-48): before compiling, a pass takes the metadata digest of the compile's inputs (`Events\InputDigest`: the profile and epoch, the product input files, cPanel's userdata, accounts, certificates, PHP handlers, Apache and ModSecurity files, the EasyApache PHP trees, the tenants' `.htaccess` files by path, type, inode, size, mtime and ctime, the IPv6 addresses and the automatic PHP limits) and, when it equals the one of the pass that produced the active generation, reports `{"action": "unchanged", "compiled": false}` without compiling. Every compiling pass reports `"compiled": true` and `"compile_reason"` (`no_baseline`, `events`, `inputs_changed`, `interval`, `transient`, `generation_changed`, `unhealthy`, `inputs_unavailable`, `forced`). It compiles anyway at least once an hour (`Reconciler::FULL_COMPILE_SECONDS`, for what the digest cannot see: the root-owned `.htaccess` above the homes, the global alias directories; RV-81). A compile for changed inputs names the changed input groups in `"inputs_changed"` (RV-81). While the 1 minute load is above the core count the hourly compile waits, and above twice the core count a compile for changed tenant inputs (cPanel files, `.htaccess`, PHP trees) waits, each for at most 10 minutes (`"deferred"` and `"load"` in the line, RV-80); events, restrictions, the epoch and the product files never wait. A generation refused because a restriction raised the epoch while it compiled is reported as `"action": "superseded"` with `"superseded_total"` and compiled again at once (RV-75), after a pass that failed, while events are pending, and after a pass that met an unreadable `.htaccess` or PHP-FPM pool or kept an lsphp back. A single pass (no `--watch`) always compiles. The service loop also runs a pass at once (`"trigger": "htaccess_watch"`) when the tenant `.htaccess` watch's token changed, at most 6 such passes a minute ("Fast .htaccess changes", CMP-02). |
 | `hook` | cPanel hook entry: reads the event on stdin, raises the restriction epoch for restricting events (or, when that fails, writes a durable restriction intent first), spools the event, always prints exactly `1`. RV-65: after an account event (create, modify, package change, suspend, unsuspend, remove, restore, transfer) it first waits for the second after the last `/etc/passwd`/`/etc/shadow` change and runs `whmapi1 listaccts` and `php_get_vhost_versions` as root, so cPanel's password caches (`/etc/passwd.cache`, `/etc/shadow.nouids.cache`, which the broker's read-only `/etc` cannot rebuild) are current for the reconciler's first pass; after a suspension or removal it purges the account's page cache stores; after a restricting event, once cut over and while the reconciler service runs, it returns only when the reconciler has consumed the event (at most 45 s; the restriction deadline is unchanged). On stage `pre` of a suspension or removal it records the account's time-limited marker, spools a `pre` event and waits at most 20 s for the activation (RV-67). The reconciler retries a failed pass every 3 s (instead of 15 s) while a restricting event is pending, and at once when a new event arrives. |
 | `hooks install \| verify \| remove` | Registers the product hook entry `/usr/local/ols-cpanel/libexec/ols-cpanel-hook` (a fixed wrapper running `ols-cpanel hook`; cPanel runs script hooks without arguments) on stage `post` for the events in `ols_events.RESTRICTING` and the account, domain, PHP, certificate and `.htaccess` change events (`Deployment\Hooks::EVENTS`), plus cPanel's password change (`Passwd::ChangePasswd`, cache refresh only), through `manage_hooks`, and on stage `pre` for `Accounts::suspendacct` and `Accounts::Remove` (`Deployment\Hooks::PRE_EVENTS`, RV-67: the early restriction, below); `Cpanel` and `Passwd` events with `--escalateprivs=1`. Upgrade registers a missing event; remove and uninstall remove every registration of the entry. |
 | `generation list \| inspect <id>`, `rollback`, `recover` | Activator views and operations. |
@@ -1119,6 +1124,10 @@ of `.rtreport*` that `server.metrics` returns (so a history value is a value OLS
 summed as WebAdmin does) and folds it into ring files under `/var/lib/ols-cpanel/metrics/` (directories root 0700, files root 0600):
 `server.ring` and `vhosts/<vhost>.ring`. A report that is not `ok` (missing, stale, unknown format) leaves a gap, never a guess.
 
+To keep disk writes low (RV-73) the samples are collected in memory and written every 10 minutes, before the broker stops
+(SIGTERM) and, for one ring, before it is read, so the views are always current; a new ring is written at once. A broker that is
+killed or a host that loses power loses at most the last 10 minutes of history.
+
 | Resolution | Bucket | Slots | Covers |
 |---|---|---|---|
 | `hour` | 10 s | 360 | 1 hour |
@@ -1527,6 +1536,12 @@ the reason and the next automatic attempt), the three steps, the time of the las
 
 ## Locks, deadlines and recovery (review RV-29)
 
+Generation retention: after every activation (and hourly in the broker, when the activation lock is free) at most 20
+generations are kept and none staged more than 7 days ago. Never removed, though counted: the active and the served
+generation, the last committed one, the `previous` of the activation that made the active one live, the newest other committed
+one and every generation named by an unfinished transaction. A removed generation loses its validation record first; journal
+records stay. An unreadable journal removes nothing.
+
 Lock order (outer first; never acquired in the other direction):
 
 1. `/var/lib/ols-cpanel/deployment.lock`: exclusive for prepare, cutover, apache-return, hooks, uninstall and
@@ -1540,7 +1555,12 @@ Lock order (outer first; never acquired in the other direction):
    enforce).
 
 Deadlines: every activator transaction has a total deadline (health checks share the remaining budget;
-every subprocess, including `systemctl`, is bounded). HR-D11 enforcement runs in the broker (root, its own
+every subprocess, including `systemctl`, is bounded). After an activation, failing health targets that all only
+timed out (`error: timeout`, `error: deadline exceeded`) are asked again before the generation is rolled back: up to
+3 tries with 5, 10 and 15 s per request, 32 targets at once, 30 s in total and never past the deadline of the forward
+checks; a wrong answer or status, or a refused connection, rolls back at once. When a target timed out, the journal
+record and the activation result carry `load_average` (1-minute, `null` when unreadable) and `health_retries` (0-3);
+a restored generation whose checks timed out adds `rollback_load_average` to the record. HR-D11 enforcement runs in the broker (root, its own
 thread, every 5 s), independent of the reconciler: when the earliest restriction the served generation lacks
 is older than 300 s it stops OLS, waiting for the activation lock at most until that deadline and stopping
 without it after (the activator detects the stopped server and fails closed). A restriction the hook could not

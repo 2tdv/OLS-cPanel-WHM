@@ -80,6 +80,63 @@ final class InputDigest
      */
     public function digest(Profile $profile, int $epoch): string
     {
+        return self::hashOf($this->collect($profile, $epoch));
+    }
+
+    /**
+     * The digest and a short hash per input group (RV-81), so a pass that compiles because the inputs changed can name what
+     * changed: "profile", "epoch", "product", "early", "demand", "php", "ipv6", "userdatadomains", "cpanel:<root>" per root of
+     * CPANEL_ROOTS, and "htaccess:<account>" (its document roots and their ancestors).
+     * @return array{digest:string, parts:array<string,string>}
+     * @throws InputsUnsure
+     */
+    public function digestParts(Profile $profile, int $epoch): array
+    {
+        $parts = $this->collect($profile, $epoch);
+        $groups = [];
+        foreach ($parts as $key => $value) {
+            if ($key === 'cpanel') {
+                $byRoot = [];
+                foreach ($value as $record) {
+                    $path = explode(' ', $record, 6)[5] ?? '';
+                    $root = '?';
+                    foreach (self::CPANEL_ROOTS as $candidate) {
+                        if ($path === $candidate || str_starts_with($path, $candidate . '/')) {
+                            $root = $candidate;
+                            break;
+                        }
+                    }
+                    $byRoot[$root][] = $record;
+                }
+                foreach (self::CPANEL_ROOTS as $root) {
+                    $groups["cpanel:$root"] = self::hashOf($byRoot[$root] ?? []);
+                }
+                if (isset($byRoot['?'])) {
+                    $groups['cpanel:?'] = self::hashOf($byRoot['?']);
+                }
+            } elseif ($key === 'htaccess' || $key === 'ancestors') {
+                foreach ($value as $user => $listing) {
+                    $groups["htaccess:$user"] = self::hashOf([$groups["htaccess:$user"] ?? '', $key, $listing]);
+                }
+            } else {
+                $groups[$key] = self::hashOf($value);
+            }
+        }
+        return ['digest' => self::hashOf($parts), 'parts' => $groups];
+    }
+
+    /** @param mixed $value */
+    private static function hashOf($value): string
+    {
+        return hash('sha256', json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @return array<string,mixed>
+     * @throws InputsUnsure
+     */
+    private function collect(Profile $profile, int $epoch): array
+    {
         $parts = ['profile' => [$profile->production, $profile->hybridPorts], 'epoch' => $epoch];
         $this->cache?->begin();
         $files = $this->productFiles === [] ? self::defaultProductFiles() : $this->productFiles;
@@ -108,7 +165,7 @@ final class InputDigest
                     fn(string $raw) => $this->cache?->observe($user, 'L', $directory, $raw));
             }
         }
-        return hash('sha256', json_encode($parts, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        return $parts;
     }
 
     /**

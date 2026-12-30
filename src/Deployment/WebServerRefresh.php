@@ -13,7 +13,13 @@ namespace OlsCpanel\Deployment;
  * `ols-cpanel-logs` there (its restart is harmless with Wants=, RV-79, but needless) and renews the web server itself with the graceful reload (`systemctl reload ols-cpanel`: SIGUSR1, the listening sockets pass to the new
  * process, no connection is refused) when the running main process maps a deleted file.
  *
- * Only the product's own line (with its marker comment) is added or removed; every other line of the file is kept as it was.
+ * RV-78: the same restart emptied the per-account object caches (`ols-cpanel-objcache@<account>`) in the busiest minute of the
+ * hour (cPanel's :04 run, together with its update). The running instances are listed there too, and the product restarts an
+ * outdated instance itself: one per pass, only while the 1 minute load is below the core count, so the refills are spread
+ * out instead of landing together in the update storm. A cache that restarts starts empty on purpose: a snapshot would bring
+ * back keys whose database rows changed while it was down (stale prices or stock).
+ *
+ * Only the product's own lines (with its marker comment) are added or removed; every other line of the file is kept as it was.
  */
 final class WebServerRefresh
 {
@@ -25,8 +31,21 @@ final class WebServerRefresh
     /** At most one reload for outdated libraries in this many seconds, so a reload that cannot help never loops. */
     public const MIN_INTERVAL = 600;
 
-    /** @return string 'present', 'added' or 'failed' */
-    public static function ensureIgnored(string $path = self::IGNORE_FILE): string
+    /** The unit prefix of the per-account object cache instances (ObjectCache\ValkeyConfig::UNIT_PREFIX). */
+    public const OBJCACHE_PREFIX = 'ols-cpanel-objcache@';
+
+    /** Whether a line of the ignore file is the product's: one of IGNORED or an object cache instance. */
+    private static function ours(string $line): bool
+    {
+        $line = trim($line);
+        return in_array($line, self::IGNORED, true) || preg_match('/^ols-cpanel-objcache@[a-z0-9][a-z0-9_.-]{0,31}$/D', $line) === 1;
+    }
+
+    /**
+     * Lists IGNORED and the given object cache instances (names without ".service"); object cache lines of instances that no
+     * longer run are dropped. @param list<string> $instances @return string 'present', 'added' or 'failed'
+     */
+    public static function ensureIgnored(string $path = self::IGNORE_FILE, ?array $instances = null): string
     {
         if (is_link($path) || (file_exists($path) && !is_file($path))) {
             return 'failed';
@@ -35,16 +54,22 @@ final class WebServerRefresh
         if ($text === false) {
             return 'failed';
         }
-        $listed = array_map('trim', preg_split('/\R/', $text) ?: []);
-        $missing = array_values(array_diff(self::IGNORED, $listed));
-        if ($missing === []) {
+        $lines = $text === '' ? [] : explode("\n", rtrim($text, "\n"));
+        $listed = array_map('trim', $lines);
+        $objcache = array_values(array_filter($listed, static fn(string $l): bool => str_starts_with($l, self::OBJCACHE_PREFIX) && self::ours($l)));
+        $wanted = $instances === null ? $objcache : array_values(array_filter(array_map(static fn(string $i): string => self::OBJCACHE_PREFIX . $i, $instances),
+            static fn(string $l): bool => self::ours($l)));
+        sort($wanted, SORT_STRING);
+        $missing = array_values(array_diff([...self::IGNORED, ...$wanted], $listed));
+        $stale = array_values(array_diff($objcache, $wanted));
+        if ($missing === [] && $stale === []) {
             return 'present';
         }
+        $kept = array_values(array_filter($lines, static fn(string $l): bool => $l !== self::MARKER && !self::ours($l)));
         try {
             Environment::ensureDir(dirname($path), 0755);
-            $prefix = $text === '' || str_ends_with($text, "\n") ? $text : $text . "\n";
-            $marker = in_array(self::MARKER, $listed, true) ? '' : self::MARKER . "\n";
-            Environment::writeFile($path, $prefix . $marker . implode("\n", $missing) . "\n", 0644);
+            $body = $kept === [] ? '' : implode("\n", $kept) . "\n";
+            Environment::writeFile($path, $body . self::MARKER . "\n" . implode("\n", [...self::IGNORED, ...$wanted]) . "\n", 0644);
         } catch (DeploymentError) {
             return 'failed';
         }
@@ -64,7 +89,7 @@ final class WebServerRefresh
         $kept = [];
         $found = false;
         foreach (explode("\n", rtrim($text, "\n")) as $line) {
-            if ($line === self::MARKER || in_array(trim($line), self::IGNORED, true)) {
+            if ($line === self::MARKER || self::ours($line)) {
                 $found = true;
                 continue;
             }
@@ -95,25 +120,79 @@ final class WebServerRefresh
         return false;
     }
 
+    /** Whether the main process of a unit maps a deleted file; null when the unit has no main process. */
+    private static function unitOutdated(Host $host, string $unit, string $proc): ?bool
+    {
+        $show = $host->run('refresh-pid', [Host::SYSTEMCTL, 'show', '-p', 'MainPID', '--value', $unit]);
+        $pid = trim($show['stdout']);
+        if ($show['exit_code'] !== 0 || preg_match('/^[1-9][0-9]{0,9}$/D', $pid) !== 1) {
+            return null;
+        }
+        $maps = @file_get_contents("$proc/$pid/maps");
+        return $maps !== false && self::mapsOutdated($maps);
+    }
+
+    /**
+     * The running object cache instances (account names), or null when they cannot be listed (the file is then left as it is).
+     * @return list<string>|null
+     */
+    private static function objcacheInstances(Host $host): ?array
+    {
+        $list = $host->run('refresh-objcache', [Host::SYSTEMCTL, 'list-units', '--type=service', '--state=active', '--plain', '--no-legend',
+            '--no-pager', self::OBJCACHE_PREFIX . '*']);
+        if ($list['exit_code'] !== 0) {
+            return null;
+        }
+        $out = [];
+        foreach (explode("\n", $list['stdout']) as $line) {
+            if (preg_match('/^ols-cpanel-objcache@([a-z0-9][a-z0-9_.-]{0,31})\.service\s/', trim($line) . ' ', $m) === 1) {
+                $out[] = $m[1];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * RV-78: restarts the first outdated object cache instance, while the host is not busy. @param list<string> $instances
+     * @param (\Closure():?array{float,int})|null $load
+     */
+    private static function refreshObjcache(Host $host, array $instances, string $proc, ?\Closure $load): ?string
+    {
+        foreach ($instances as $instance) {
+            $unit = self::OBJCACHE_PREFIX . $instance . '.service';
+            if (self::unitOutdated($host, $unit, $proc) !== true) {
+                continue;
+            }
+            $reading = $load === null ? null : $load();
+            if ($reading === null || $reading[0] >= max(1, $reading[1])) {
+                return "$instance waiting";
+            }
+            $restart = $host->run('refresh-objcache-restart', [Host::SYSTEMCTL, 'restart', $unit], 60);
+            return $instance . ($restart['exit_code'] === 0 ? ' restarted' : ' failed');
+        }
+        return null;
+    }
+
     /**
      * One pass (from `schedule run`, every minute): renew OpenLiteSpeed with a graceful reload when its main process maps a
-     * deleted file. @return array<string,mixed>
+     * deleted file, and at most one outdated object cache instance (RV-78). @return array<string,mixed>
+     * @param (\Closure():?array{float,int})|null $load the 1 minute load and the cores (default: \OlsCpanel\Events\Reconciler::systemLoad)
      */
     public static function pass(Host $host, string $stateFile, string $proc = '/proc', ?int $now = null,
-                                string $ignoreFile = self::IGNORE_FILE): array
+                                string $ignoreFile = self::IGNORE_FILE, ?\Closure $load = null): array
     {
         $now ??= time();
-        $result = ['ignored_by_cpanel' => self::ensureIgnored($ignoreFile)];
+        $load ??= static fn(): ?array => \OlsCpanel\Events\Reconciler::systemLoad($proc);
+        $instances = self::objcacheInstances($host);
+        $result = ['ignored_by_cpanel' => self::ensureIgnored($ignoreFile, $instances)];
+        if ($instances !== null && ($objcache = self::refreshObjcache($host, $instances, $proc, $load)) !== null) {
+            $result['objcache'] = $objcache;
+        }
         if (!$host->unitActive(self::SERVICE . '.service', 'refresh-active')) {
             return $result + ['outdated' => false];
         }
-        $show = $host->run('refresh-pid', [Host::SYSTEMCTL, 'show', '-p', 'MainPID', '--value', self::SERVICE . '.service']);
-        $pid = trim($show['stdout']);
-        if ($show['exit_code'] !== 0 || preg_match('/^[1-9][0-9]{0,9}$/D', $pid) !== 1) {
-            return $result + ['outdated' => false];
-        }
-        $maps = @file_get_contents("$proc/$pid/maps");
-        if ($maps === false || !self::mapsOutdated($maps)) {
+        $outdated = self::unitOutdated($host, self::SERVICE . '.service', $proc);
+        if ($outdated !== true) {
             return $result + ['outdated' => false];
         }
         $last = is_file($stateFile) ? (int) @file_get_contents($stateFile) : 0;

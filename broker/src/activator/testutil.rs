@@ -56,6 +56,14 @@ pub struct Mock {
     pub slow_health: Cell<bool>,
     /// The timeout of every health attempt, in order.
     pub health_timeouts: RefCell<Vec<f64>>,
+    /// Answers for the next health attempts, before the behaviour above: None times out, Some is the body.
+    pub health_script: RefCell<std::collections::VecDeque<Option<String>>>,
+    /// What successive reloads make the marker serve (before `after_reload`).
+    pub reload_script: RefCell<std::collections::VecDeque<String>>,
+    /// (generation, host, answer) of targets that fail while that generation serves: None times out.
+    pub faults: RefCell<Vec<(String, String, Option<String>)>>,
+    /// What the load average reader returns.
+    pub load: Cell<Option<f64>>,
 }
 
 impl Mock {
@@ -73,6 +81,10 @@ impl Mock {
             wall: Cell::new(1000.0),
             slow_health: Cell::new(false),
             health_timeouts: RefCell::new(Vec::new()),
+            health_script: RefCell::new(Default::default()),
+            reload_script: RefCell::new(Default::default()),
+            faults: RefCell::new(Vec::new()),
+            load: Cell::new(Some(14.9)),
         }
     }
 
@@ -99,7 +111,7 @@ impl Runtime for Mock {
         self.calls.borrow_mut().push(action.to_string());
         match action {
             "reload" | "start" => {
-                let next = self.after_reload.borrow().clone();
+                let next = self.reload_script.borrow_mut().pop_front().or_else(|| self.after_reload.borrow().clone());
                 if next.is_some() {
                     *self.serving.borrow_mut() = next;
                     self.active.set(true);
@@ -138,6 +150,25 @@ impl Runtime for Mock {
 
     fn health(&self, _url: &str, host: &str, timeout: Duration) -> String {
         self.health_timeouts.borrow_mut().push(timeout.as_secs_f64());
+        let scripted = self.health_script.borrow_mut().pop_front();
+        match scripted {
+            Some(Some(body)) => return body,
+            Some(None) => {
+                self.sleep(timeout);
+                return "error: timeout".into();
+            }
+            None => {}
+        }
+        let serving = self.serving.borrow().clone();
+        let fault = self.faults.borrow().iter().find(|(g, h, _)| Some(g) == serving.as_ref() && h == host).map(|f| f.2.clone());
+        match fault {
+            Some(Some(body)) => return body,
+            Some(None) => {
+                self.sleep(timeout);
+                return "error: timeout".into();
+            }
+            None => {}
+        }
         if self.slow_health.get() {
             // A target that never answers: the attempt takes its whole timeout.
             self.sleep(timeout);
@@ -148,6 +179,28 @@ impl Runtime for Mock {
             (Some(_), false) => "error: HTTP 404".into(),
             (None, _) => "error: URLError".into(),
         }
+    }
+
+    /// Asked at once: the clocks advance by the slowest answer, not by their sum.
+    fn health_many(&self, requests: &[(&str, &str)], timeout: Duration) -> Vec<String> {
+        let (clock, wall) = (self.clock.get(), self.wall.get());
+        let mut slowest = 0.0f64;
+        let answers = requests
+            .iter()
+            .map(|(url, host)| {
+                self.clock.set(clock);
+                let answer = self.health(url, host, timeout);
+                slowest = slowest.max(self.clock.get() - clock);
+                answer
+            })
+            .collect();
+        self.clock.set(clock + slowest);
+        self.wall.set(wall + slowest);
+        answers
+    }
+
+    fn load_average(&self) -> Option<f64> {
+        self.load.get()
     }
 
     fn sleep(&self, duration: Duration) {

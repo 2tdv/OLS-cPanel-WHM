@@ -19,6 +19,10 @@
 //! slot     ts u32 (bucket start, unix seconds), count u32, then `channels` f32 sums
 //! ```
 //!
+//! To keep disk writes low, samples are collected in memory and written to the rings every FLUSH_EVERY rounds,
+//! before the broker stops, and for one ring before it is read; only a new ring is written at once. Writing every
+//! sample dirtied three pages of every ring every 10 s, about 2 GB a day with 60 rings (RV-73).
+//!
 //! A sample goes to the slot `(ts / step) % slots` of each level; a slot whose bucket differs is reset, so
 //! a ring never grows and old data is overwritten, never deleted. A reader returns sum / count per bucket
 //! (the mean of the samples that fell in it) and `null` for buckets without samples. Values are f32:
@@ -38,10 +42,12 @@
 use super::{now, summary, valid_domain, Config, Reply};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Seconds between samples (the finest resolution).
 pub const SAMPLE_INTERVAL: u64 = 10;
@@ -56,6 +62,8 @@ pub const MAX_VHOST_RINGS: usize = 1000;
 pub const PRUNE_AFTER: u64 = 8 * 86400;
 /// Pruning runs every this many sampler rounds (once an hour).
 pub const PRUNE_EVERY: u64 = 360;
+/// Collected samples are written every this many sampler rounds (every 10 minutes).
+pub const FLUSH_EVERY: u64 = 60;
 const HEADER: usize = 48;
 const OWNER_AT: usize = 16;
 const OWNER_LEN: usize = 32;
@@ -201,6 +209,62 @@ fn vhost_values(vhost: &Value) -> Vec<f32> {
     values
 }
 
+struct Pending {
+    owner: String,
+    /// (sample time, values), oldest first.
+    samples: Vec<(u64, Vec<f32>)>,
+}
+
+/// Samples not yet written, by ring file.
+#[derive(Default)]
+pub struct Buffer(Mutex<BTreeMap<PathBuf, Pending>>);
+
+impl Buffer {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, Pending>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn push(&self, path: &Path, owner: &str, at: u64, values: Vec<f32>) {
+        let mut all = self.lock();
+        let pending = all.entry(path.to_path_buf()).or_insert_with(|| Pending { owner: owner.to_string(), samples: Vec::new() });
+        if pending.owner != owner {
+            // The vhost moved to another account: the previous owner's samples are dropped.
+            pending.owner = owner.to_string();
+            pending.samples.clear();
+        }
+        pending.samples.push((at, values));
+    }
+}
+
+fn write_samples(path: &Path, owner: &str, samples: &[(u64, Vec<f32>)]) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let Some(channels) = samples.first().map(|s| s.1.len()) else { return Ok(()) };
+    if let Some(file) = open(path, channels, owner, true).map_err(fail)? {
+        for (at, values) in samples {
+            record(&file, values, *at).map_err(fail)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the collected samples of one ring (`only`) or of all of them. A ring that cannot be written loses its
+/// samples (memory stays bounded); the last error is returned.
+pub fn flush(config: &Config, only: Option<&Path>) -> Result<(), String> {
+    // Held while writing: `record` reads, adds and writes a slot.
+    let mut all = config.history.lock();
+    let taken: Vec<(PathBuf, Pending)> = match only {
+        Some(path) => all.remove_entry(path).into_iter().collect(),
+        None => std::mem::take(&mut *all).into_iter().collect(),
+    };
+    let mut error = None;
+    for (path, pending) in taken {
+        if let Err(e) = write_samples(&path, &pending.owner, &pending.samples) {
+            error = Some(e);
+        }
+    }
+    error.map_or(Ok(()), Err)
+}
+
 /// What one sampler round did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Round {
@@ -226,7 +290,7 @@ fn ring_files(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir).map(|e| e.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "ring")).collect()).unwrap_or_default()
 }
 
-/// One sampler round at time `at`: the live report folded into the server ring and every vhost's ring.
+/// One sampler round at time `at`: the live report taken for the server ring and every vhost's ring.
 pub fn sample(config: &Config, at: u64) -> Result<Round, String> {
     let live = super::metrics::metrics(&config.rtreport_dir, at);
     let mut round = Round::default();
@@ -235,14 +299,19 @@ pub fn sample(config: &Config, at: u64) -> Result<Round, String> {
     }
     let vhosts_dir = dir(config).join("vhosts");
     private_dir(&dir(config)).and_then(|_| private_dir(&vhosts_dir)).map_err(|e| format!("metrics directory: {e}"))?;
-    let write = |path: &Path, values: Vec<f32>, owner: &str, create: bool| -> Result<bool, String> {
-        match open(path, values.len(), owner, create).map_err(|e| format!("{}: {e}", path.display()))? {
-            Some(file) => record(&file, &values, at).map(|_| true).map_err(|e| format!("{}: {e}", path.display())),
-            None => Ok(false),
+    // A good ring is written later; a new one (or one started again) at once, so that it is listed and counted.
+    let take = |path: &Path, values: Vec<f32>, owner: &str| -> Result<(), String> {
+        if open(path, values.len(), owner, false).map_err(|e| format!("{}: {e}", path.display()))?.is_some() {
+            config.history.push(path, owner, at, values);
+            Ok(())
+        } else {
+            // What was collected for the ring that is gone must not be written over its successor.
+            config.history.lock().remove(path);
+            write_samples(path, owner, &[(at, values)])
         }
     };
     let mut error = None;
-    if let Err(e) = write(&server_path(config), server_values(&live["server"]), "", true) {
+    if let Err(e) = take(&server_path(config), server_values(&live["server"]), "") {
         error = Some(e);
     }
     let mut count = None;
@@ -255,7 +324,7 @@ pub fn sample(config: &Config, at: u64) -> Result<Round, String> {
         // An idle vhost without a ring stays without one; a ring is created by the first traffic.
         let busy = values.iter().any(|v| *v != 0.0);
         let create = if exists {
-            true // an existing ring is rewritten as it is, or started again when damaged
+            true // an existing ring is kept up to date, or started again when damaged
         } else if busy {
             *count.get_or_insert_with(|| ring_files(&vhosts_dir).len()) < MAX_VHOST_RINGS
         } else {
@@ -265,14 +334,13 @@ pub fn sample(config: &Config, at: u64) -> Result<Round, String> {
             round.skipped += 1;
             continue;
         }
-        match write(&path, values, owners.get(name).map_or("", String::as_str), true) {
-            Ok(true) => {
+        match take(&path, values, owners.get(name).map_or("", String::as_str)) {
+            Ok(()) => {
                 round.vhosts += 1;
                 if !exists {
                     count = count.map(|c| c + 1);
                 }
             }
-            Ok(false) => {}
             Err(e) => error = Some(e),
         }
     }
@@ -354,6 +422,8 @@ fn series(path: Option<&Path>, names: &[&str], owner: &str, level: usize, at: u6
 pub fn admin_history(config: &Config, args: Value) -> Reply {
     let (level, vhost) = parse(args)?;
     let at = now();
+    // What has been collected for the ring is written before it is read; an error leaves a gap.
+    let _ = flush(config, Some(&vhost.as_ref().map_or_else(|| server_path(config), |v| vhost_path(config, v))));
     let mut out = match &vhost {
         None => series(Some(&server_path(config)), &SERVER_CHANNELS, "", level, at),
         Some(v) => series(Some(&vhost_path(config, v)), &VHOST_CHANNELS, owners(config).get(v).map_or("", String::as_str), level, at),
@@ -390,6 +460,9 @@ pub fn tenant_history(config: &Config, user: &str, args: Value) -> Reply {
         None => mine.first().cloned(),
     };
     let at = now();
+    if let Some(v) = &chosen {
+        let _ = flush(config, Some(&vhost_path(config, v)));
+    }
     let mut out = match &chosen {
         Some(v) => series(Some(&vhost_path(config, v)), &VHOST_CHANNELS, user, level, at),
         None => series(None, &VHOST_CHANNELS, user, level, at),
@@ -500,6 +573,45 @@ BLOCKED_IP: \nEOF\n", req("", a_rps + b_rps, 1), req("a.test", a_rps, 1), req("b
         // Unreadable data (a stale report leaves a gap).
         put_report(&f.config, "garbage", end + 10);
         assert_eq!(sample(&f.config, end + 10).unwrap(), Round::default());
+    }
+
+    #[test]
+    fn samples_are_written_in_batches_and_before_a_read() {
+        let f = fixture();
+        let at = 1_800_000_000 / 600 * 600;
+        put_report(&f.config, &report(7, 5, 200), at);
+        sample(&f.config, at).unwrap(); // new rings are written at once
+        let files = [server_path(&f.config), vhost_path(&f.config, "a.test"), vhost_path(&f.config, "b.test")];
+        let read = || files.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>();
+        let first = read();
+        for i in 1..=5 {
+            put_report(&f.config, &report(7, 5, 200), at + i * 10);
+            assert_eq!(sample(&f.config, at + i * 10).unwrap().vhosts, 2);
+        }
+        assert_eq!(read(), first, "nothing is written between flushes");
+        let count = |path: &Path, channels: usize, owner: &str| {
+            let file = open(path, channels, owner, false).unwrap().unwrap();
+            read_level(&file, 0, channels, at + 50).unwrap().1.iter().filter(|s| s.is_some()).count()
+        };
+        // A read writes the ring it reads, and only that one.
+        flush(&f.config, Some(&files[1])).unwrap();
+        assert_eq!(count(&files[1], 4, "olscpa"), 6);
+        assert_eq!((fs::read(&files[0]).unwrap(), fs::read(&files[2]).unwrap()), (first[0].clone(), first[2].clone()));
+        flush(&f.config, None).unwrap();
+        assert_eq!(count(&files[0], 8, ""), 6);
+        let second = read();
+        flush(&f.config, None).unwrap();
+        assert_eq!(read(), second, "a sample is written once");
+    }
+
+    #[test]
+    fn samples_of_a_previous_owner_are_dropped() {
+        let buffer = Buffer::default();
+        let path = Path::new("/nonexistent/a.ring");
+        buffer.push(path, "one", 10, vec![1.0; 4]);
+        buffer.push(path, "two", 20, vec![2.0; 4]);
+        let all = buffer.lock();
+        assert_eq!((all[path].owner.as_str(), all[path].samples.len()), ("two", 1));
     }
 
     #[test]

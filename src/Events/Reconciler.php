@@ -72,8 +72,23 @@ final class Reconciler implements ConfigurationActivator
     public const RETRY_SECONDS = 15;
     /** RV-65: the retry period while a restricting event (suspension, removal) is pending: it must not wait behind a back-off. */
     public const RESTRICT_RETRY_SECONDS = 3;
-    /** RV-48: the longest time without a full compile, whatever the input digest says. */
-    public const FULL_COMPILE_SECONDS = 900;
+    /**
+     * RV-48: the longest time without a full compile, whatever the input digest says. RV-81: once an hour (was 15 minutes): 124 of
+     * 139 compiles a day ended "unchanged", and the digest covers everything but the root-owned .htaccess above the homes and the
+     * global alias directories.
+     */
+    public const FULL_COMPILE_SECONDS = 3600;
+    /**
+     * RV-80/RV-81: while the host is saturated (the 1 minute load above LOAD_DEFER_FACTOR times the cores for a changed input,
+     * above the cores for the hourly safety compile) a pass that would compile only for those reasons waits, for at most
+     * DEFER_MAX_SECONDS; events, restrictions, the epoch, the product's own files and an unhealthy server never wait.
+     */
+    public const LOAD_DEFER_FACTOR = 2.0;
+    public const DEFER_MAX_SECONDS = 600;
+    /** RV-81: at most this many names of changed input groups in a line. */
+    public const CHANGED_PARTS_LIMIT = 8;
+    /** RV-80: input groups whose change may wait for a calmer minute (nothing that restricts or secures). */
+    private const DEFERRABLE_PARTS = '/^(cpanel:(?!\/var\/cpanel\/suspended$).+|php|ipv6|userdatadomains|demand|htaccess:.+)$/D';
     /** CMP-02: at most this many passes started by the .htaccess watch within NUDGE_WINDOW seconds. */
     public const NUDGE_PASSES = 6;
     public const NUDGE_WINDOW = 60;
@@ -87,8 +102,12 @@ final class Reconciler implements ConfigurationActivator
     private \Closure $sleep;
     /** @var \Closure():string */
     private \Closure $ids;
-    /** @var array{inputs:?string, source:string, at:float, transient:bool, report:array<string,mixed>}|null the last pass that left the active generation current (RV-48) */
+    /** @var array{inputs:?string, parts:?array<string,string>, source:string, at:float, transient:bool, report:array<string,mixed>}|null the last pass that left the active generation current (RV-48) */
     private ?array $last = null;
+    /** RV-80: since when compiles are being deferred for load, or null */
+    private ?float $deferredSince = null;
+    /** RV-75: generations superseded by a newer restriction epoch since the service started */
+    private int $superseded = 0;
 
     /**
      * @param (\Closure(Profile, Engine):array<string,mixed>)|null $compile the compile for a profile, reading cPanel through the engine
@@ -106,13 +125,17 @@ final class Reconciler implements ConfigurationActivator
      *        throwing when it cannot be taken); null: every pass compiles (the root CLI and tests)
      * @param (\Closure():?string)|null $nudge the .htaccess watch's token (HtaccessNudge::reader; null when there is none), read by the
      *        service loop every round (CMP-02); null: periodic passes only
+     *        ($inputs may also return InputDigest::digestParts' array, so a compile for a changed input names the groups: RV-81)
+     * @param (\Closure():?array{float,int})|null $load the 1 minute load average and the number of cores (Reconciler::systemLoad), or null
+     *        when unknown; null: never defer for load (RV-80)
      */
     public function __construct(private readonly Engine $engine, ?\Closure $compile = null, ?GenerationTree $tree = null,
                                 private readonly ?Profile $profile = null, private readonly string $profilePath = Profile::PATH,
                                 private readonly ?string $lockPath = null, ?\Closure $clock = null, ?\Closure $sleep = null,
                                 ?\Closure $ids = null, private readonly ?string $deploymentLockPath = null,
                                 private readonly ?LsphpGuard $php = null, private readonly ?\Closure $planSeen = null,
-                                private readonly ?\Closure $inputs = null, private readonly ?\Closure $nudge = null)
+                                private readonly ?\Closure $inputs = null, private readonly ?\Closure $nudge = null,
+                                private readonly ?\Closure $load = null)
     {
         $this->compile = $compile ?? static fn(Profile $profile, Engine $engine): array
             => (new BuilderCompilation($engine))->compile($profile->hybridPorts);
@@ -213,16 +236,19 @@ final class Reconciler implements ConfigurationActivator
                 if ($trigger !== []) {
                     $nudged[] = $now;
                 }
+                $again = false;
                 try {
                     $result = $this->reconcile();
-                    $failed = !in_array($result['action'] ?? null, ['unchanged', 'committed'], true);
+                    // RV-75: a generation superseded by a newer restriction epoch is not a failure: compile again at once.
+                    $again = ($result['action'] ?? null) === 'superseded';
+                    $failed = !$again && !in_array($result['action'] ?? null, ['unchanged', 'committed'], true);
                     $emit(['time' => ($this->clock)(), ...$result, ...$trigger]);
                 } catch (\Throwable $error) {
                     $failed = true;
                     $emit(['time' => ($this->clock)(), 'error' => self::describe($error)]);
                 }
                 $tried = $failed ? $names : [];
-                $last = ($this->clock)();
+                $last = $again ? -INF : ($this->clock)();
             }
             ($this->sleep)(1);
         }
@@ -282,17 +308,26 @@ final class Reconciler implements ConfigurationActivator
             throw new ReconcileRefused('restriction epoch unknown (damaged epoch record): nothing is current');
         }
         $profile = $this->profile();
-        $inputs = $unavailable = $why = null;
+        $inputs = $parts = $unavailable = $why = null;
+        $changed = [];
         if ($this->inputs !== null) {
             try {
-                $inputs = ($this->inputs)($profile, $epoch);
+                $digest = ($this->inputs)($profile, $epoch);
+                [$inputs, $parts] = is_array($digest) ? [(string) $digest['digest'], (array) $digest['parts']] : [$digest, null];
             } catch (\Throwable $error) {
                 $unavailable = self::describe($error);
             }
             $why = $force || $expectedDigest !== null ? 'forced' : $this->compileReason($previous, $inputs, $status, $events, $started);
+            if ($why === 'inputs_changed' && $parts !== null && ($previous['parts'] ?? null) !== null) {
+                $changed = self::changedParts($previous['parts'], $parts);
+            }
             if ($why === null && ($this->engine->health(self::HEALTH_SECONDS)['failing'] ?? []) !== []) {
                 $why = 'unhealthy';
             }
+            if ($why !== null && $previous !== null && ($load = $this->deferral($why, $changed, $started)) !== null) {
+                return $this->skipped($previous, $epoch, $events, $started) + ['deferred' => $why, 'load' => $load];
+            }
+            $this->deferredSince = null;
             if ($why === null) {
                 return $this->skipped($previous, $epoch, $events, $started);
             }
@@ -322,6 +357,9 @@ final class Reconciler implements ConfigurationActivator
             'hybrid_vhosts' => $compiled['summary']['hybrid_vhosts'] ?? []];
         if ($this->inputs !== null) {
             $result += ['compiled' => true, 'compile_reason' => $why];
+            if ($changed !== []) {
+                $result['inputs_changed'] = array_slice($changed, 0, self::CHANGED_PARTS_LIMIT);
+            }
             if ($unavailable !== null) {
                 $result['inputs_unavailable'] = $unavailable;
             }
@@ -369,6 +407,12 @@ final class Reconciler implements ConfigurationActivator
             }
             if ($outcome['result'] !== 'committed') {
                 $result['reason'] = $outcome['reason'];
+                if ($outcome['result'] === 'refused' && str_contains((string) $outcome['reason'], 'predates restriction epoch')) {
+                    // RV-75: a restriction committed a newer epoch while this pass compiled; the protection is right and the
+                    // watch loop compiles again at once. Counted, so a refusal that never recovers stays distinguishable.
+                    $result['action'] = 'superseded';
+                    $result['superseded_total'] = ++$this->superseded;
+                }
                 return $result;  // events stay pending; the next pass retries
             }
         }
@@ -376,7 +420,7 @@ final class Reconciler implements ConfigurationActivator
             $this->done(array_column($events, 'name'));
         }
         if ($this->inputs !== null) {
-            $this->last = ['inputs' => $inputs, 'source' => $source, 'at' => $started, 'transient' => self::transient($compiled, $phpKept),
+            $this->last = ['inputs' => $inputs, 'parts' => $parts, 'source' => $source, 'at' => $started, 'transient' => self::transient($compiled, $phpKept),
                 'report' => array_intersect_key($result, array_flip(['hybrid_vhosts', 'hybrid_reasons', 'held_vhosts']))];
         }
         $result['seconds'] = round(($this->clock)() - $started, 1);
@@ -401,6 +445,72 @@ final class Reconciler implements ConfigurationActivator
             ($status['coherent'] ?? false) !== true || ($status['source_sha256'] ?? null) !== $previous['source'] => 'generation_changed',
             default => null,
         };
+    }
+
+    /**
+     * The input groups whose hash differs (RV-81), sorted; a group that appeared or disappeared counts.
+     * @param array<string,string> $before
+     * @param array<string,string> $after
+     * @return list<string>
+     */
+    public static function changedParts(array $before, array $after): array
+    {
+        $names = [];
+        foreach ($before + $after as $name => $_) {
+            if (($before[$name] ?? null) !== ($after[$name] ?? null)) {
+                $names[] = (string) $name;
+            }
+        }
+        sort($names, SORT_STRING);
+        return $names;
+    }
+
+    /**
+     * RV-80/RV-81: the 1 minute load when this compile should wait for a calmer minute, or null to compile now. Only the hourly
+     * safety compile ("interval", above the core count) and a change of deferrable inputs only ("inputs_changed", above
+     * LOAD_DEFER_FACTOR times the cores) wait, for at most DEFER_MAX_SECONDS since the first deferral.
+     * @param list<string> $changed
+     */
+    private function deferral(string $why, array $changed, float $now): ?float
+    {
+        if ($this->load === null) {
+            return null;
+        }
+        $deferrable = $why === 'interval' || ($why === 'inputs_changed' && $changed !== []
+            && array_filter($changed, static fn(string $n): bool => preg_match(self::DEFERRABLE_PARTS, $n) !== 1) === []);
+        if (!$deferrable || ($this->deferredSince !== null && $now - $this->deferredSince >= self::DEFER_MAX_SECONDS)) {
+            return null;
+        }
+        try {
+            $reading = ($this->load)();
+        } catch (\Throwable) {
+            $reading = null;
+        }
+        if ($reading === null) {
+            return null;
+        }
+        [$load, $cores] = $reading;
+        $limit = max(1, $cores) * ($why === 'interval' ? 1.0 : self::LOAD_DEFER_FACTOR);
+        if ($load <= $limit) {
+            return null;
+        }
+        $this->deferredSince ??= $now;
+        return round($load, 2);
+    }
+
+    /**
+     * The host's 1 minute load average and number of online cores, from /proc; null when they cannot be read.
+     * @return array{float,int}|null
+     */
+    public static function systemLoad(string $proc = '/proc'): ?array
+    {
+        $loadavg = @file_get_contents("$proc/loadavg");
+        $stat = @file_get_contents("$proc/stat");
+        if ($loadavg === false || $stat === false || preg_match('/^([0-9]+(?:\.[0-9]+)?) /', $loadavg, $m) !== 1) {
+            return null;
+        }
+        $cores = preg_match_all('/^cpu[0-9]+ /m', $stat);
+        return $cores > 0 ? [(float) $m[1], $cores] : null;
     }
 
     /**
