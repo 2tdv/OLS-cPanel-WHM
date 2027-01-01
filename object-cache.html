@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html#article", "headline": "Redis/Valkey Object Cache for WordPress on cPanel", "description": "Each cPanel account can have a private Valkey (Redis-compatible) object cache, set up automatically for WordPress sites with LiteSpeed Cache.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html", "dateModified": "2026-12-19", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Redis/Valkey object cache for WordPress on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html#article", "headline": "Redis/Valkey Object Cache for WordPress on cPanel", "description": "Each cPanel account can have a private Valkey (Redis-compatible) object cache, set up automatically for WordPress sites with LiteSpeed Cache.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html", "dateModified": "2027-01-01", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Redis/Valkey object cache for WordPress on cPanel", "item": "https://2tdv.github.io/OLS-cPanel-WHM/object-cache.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -86,7 +86,7 @@
 <li><strong>WordPress without LiteSpeed Cache</strong> (for example the Redis Object Cache plugin): in <code>wp-config.php</code> add <code>define('WP_REDIS_SCHEME', 'unix');</code> and <code>define('WP_REDIS_PATH', '/home/&lt;cPanel user&gt;/.ols-objcache/valkey.sock');</code></li>
 <li><strong>Any other application with Redis support:</strong> the same host (socket path) and port <code>0</code>.</li>
 </ul>
-<p>The PHP <code>redis</code> extension these need is installed and kept active by the product on every EA4 PHP version.</p>
+<p>The PHP <code>redis</code> extension these need is installed and kept active by the product on every EA4 PHP version from 7.4. It is not installed for older PHP versions, which are not supported for the object cache.</p>
 
 <h2>Good to know</h2>
 <ul>
