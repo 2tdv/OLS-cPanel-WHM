@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenLiteSpeed .htaccess on cPanel: What Is Supported</title>
+<meta name="description" content="How .htaccess works with OpenLiteSpeed on cPanel in OLS-cPanel-WHM: what is translated, which rules keep a site on Apache and how fast changes apply.">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://2tdv.github.io/OLS-cPanel-WHM/htaccess.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="OLS-cPanel-WHM">
+<meta property="og:title" content="OpenLiteSpeed .htaccess on cPanel: What Is Supported">
+<meta property="og:description" content="How .htaccess works with OpenLiteSpeed on cPanel in OLS-cPanel-WHM: what is translated, which rules keep a site on Apache and how fast changes apply.">
+<meta property="og:url" content="https://2tdv.github.io/OLS-cPanel-WHM/htaccess.html">
+<meta property="og:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/cpanel-htaccess.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="The .htaccess advisor in the cPanel plugin (example data)">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="OpenLiteSpeed .htaccess on cPanel: What Is Supported">
+<meta name="twitter:description" content="How .htaccess works with OpenLiteSpeed on cPanel in OLS-cPanel-WHM: what is translated, which rules keep a site on Apache and how fast changes apply.">
+<meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/cpanel-htaccess.png">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#0b5394">
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/htaccess.html#article", "headline": "OpenLiteSpeed .htaccess on cPanel: What Is Supported", "description": "How .htaccess works with OpenLiteSpeed on cPanel in OLS-cPanel-WHM: what is translated, which rules keep a site on Apache and how fast changes apply.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/htaccess.html", "datePublished": "2027-01-01", "dateModified": "2027-01-01", "image": "https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/cpanel-htaccess.png", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": ".htaccess support", "item": "https://2tdv.github.io/OLS-cPanel-WHM/htaccess.html"}]}]}</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<header class="site-header"><div class="wrap">
+<a class="brand" href="./"><img class="logo" src="favicon.svg" width="32" height="32" alt=""><span class="wordmark">OLS-cPanel-WHM</span></a>
+<nav class="main" aria-label="Main"><ul><li><a href="./">Home</a></li><li><a href="install.html">Install</a></li><li><a href="whm.html">WHM plugin</a></li><li><a href="cpanel.html">cPanel plugin</a></li><li><a href="object-cache.html">Object cache</a></li><li><a href="updates.html">Updates</a></li><li><a href="safety.html">Safety</a></li><li><a href="results.html">Test results</a></li><li><a href="uninstall.html">Going back</a></li><li><a href="faq.html">FAQ</a></li><li><a href="changelog.html">Changelog</a></li></ul></nav>
+<a class="gh" href="https://github.com/2tdv/OLS-cPanel-WHM">GitHub</a>
+</div></header>
+<main id="content"><div class="narrow">
+
+<h1>.htaccess support with OpenLiteSpeed on cPanel</h1>
+<p class="lead">OLS-cPanel-WHM translates each site's <code>.htaccess</code> files into OpenLiteSpeed configuration, so common rules keep working after the switch from Apache. When a rule cannot be reproduced exactly, that site stays on Apache, which runs in standby behind OpenLiteSpeed. This is the default (hybrid) profile; a directive the product does not know is never silently dropped.</p>
+
+<h2>Which .htaccess rules are translated?</h2>
+<p>These are the main examples, not a complete list. Each is translated only when it can be reproduced exactly.</p>
+<ul>
+<li><strong>Rewrite rules</strong> (<code>RewriteEngine</code>, <code>RewriteCond</code>, <code>RewriteRule</code>). Rules that proxy requests (<code>[P]</code>) or set a handler (<code>[H]</code>) keep the site on Apache.</li>
+<li><strong>Redirects</strong> (<code>Redirect</code>, <code>RedirectPermanent</code>, <code>RedirectTemp</code>, <code>RedirectMatch</code>), since release 1.0.0. There are limits. For example, the site stays on Apache when the redirect is in a folder that also has an access restriction, next to rewrite rules that redirect or refuse requests, or in a subfolder while a folder above it has its own rewrite or redirect rules, as WordPress does.</li>
+<li><strong>Password-protected folders</strong> created with cPanel's Directory Privacy.</li>
+<li><strong>Denying access</strong> to a folder or to files (<code>Require all denied</code>, also inside <code>&lt;Files&gt;</code> and <code>&lt;FilesMatch&gt;</code>).</li>
+<li><strong>Response headers</strong> (<code>Header</code> with <code>set</code>, <code>append</code>, <code>merge</code>, <code>add</code> or <code>unset</code>, without a condition) and <strong>browser cache expiry</strong> (<code>ExpiresActive</code>, <code>ExpiresDefault</code>, <code>ExpiresByType</code>), when they apply to the whole folder. Inside <code>&lt;FilesMatch&gt;</code>, headers are translated only for a single static file type, such as <code>\.css$</code>, in the site's main <code>.htaccess</code>.</li>
+<li><code>DirectoryIndex</code>, and turning directory listings on or off with <code>Options</code>, in any folder. Some other options, such as <code>Options +ExecCGI</code>, keep the site on Apache.</li>
+<li><code>ErrorDocument</code> for a 4xx or 5xx status that points to a local path, only in the site's main <code>.htaccess</code>.</li>
+<li><strong>LiteSpeed Cache rules</strong> inside <code>&lt;IfModule LiteSpeed&gt;</code>, such as <code>CacheLookup on</code>. <code>CacheLookup off</code> and rules that turn on ESI are not translated and keep the site on Apache. See <a href="lscache-cpanel.html">LSCache on cPanel without LiteSpeed Enterprise</a>.</li>
+</ul>
+<p>The stock <code>.htaccess</code> files of Joomla, Drupal and Laravel are translated. <code>&lt;IfModule&gt;</code> blocks are decided against the modules Apache really loads on your server.</p>
+
+<h2>What keeps a site on Apache?</h2>
+<p>Examples of things OpenLiteSpeed cannot reproduce exactly:</p>
+<ul>
+<li>A <code>Header</code> line with an <code>env=</code> or <code>expr=</code> condition, or with another action such as <code>Header edit</code>.</li>
+<li>A <code>php_value</code> or <code>php_flag</code> line that you added yourself, outside an <code>&lt;IfModule LiteSpeed&gt;</code> section and not inside an <code>&lt;IfModule&gt;</code> for a module Apache has not loaded. The PHP settings block that cPanel writes itself does not count. <code>php_flag engine off</code> keeps the site on Apache even inside the LiteSpeed section.</li>
+<li>Most access rules that are more than a plain denial, such as lists of allowed or blocked IP addresses.</li>
+<li>Password protection written by hand instead of with Directory Privacy.</li>
+<li>Any directive the translator does not know.</li>
+<li>An <code>.htaccess</code> file that is a symbolic link, cannot be read by the account, or could not be checked completely.</li>
+</ul>
+<p>Only the affected site moves to Apache. Visitors still connect to OpenLiteSpeed, which passes that site's requests on, and Apache applies the real rules. Such a site does not get OpenLiteSpeed's page cache. Once the cause is gone, it returns to OpenLiteSpeed by itself. <a href="safety.html">Safety</a> explains the standby setup.</p>
+<p>If you opted out of the standby with the native profile (<code>ols-cpanel install --prepare --native</code>; the installer itself has no such option), there is no Apache to fall back to, and such a rule refuses the configuration instead.</p>
+
+<h2>How fast does an .htaccess change apply?</h2>
+<p>No restart is needed. The product watches the files and applies a change with a graceful reload that keeps connections open, normally within about ten seconds. While the server is heavily loaded, a change can wait for a calmer moment, up to about ten minutes (since release 1.0.1). Apache reads <code>.htaccess</code> on every request, so on a site served by Apache a change is visible at once.</p>
+
+<h2>How can I see why a site is on Apache?</h2>
+<p>Site owners see which server handles each domain in <a href="cpanel.html#cp-v-sites">My sites</a> in the cPanel plugin. The <a href="cpanel.html#cp-v-htaccess">.htaccess advisor</a> then helps to find the line responsible. It checks each file on its own, so treat it as a guide: one file can keep the whole site on Apache even when the others show "Handled automatically", and a file can show "Kept on Apache automatically" although the full check, which also knows Apache's modules, translates it. Server administrators see the result of the full check, with the <code>.htaccess</code> reasons per site, in the <a href="whm.html#whm-v-compat">Compatibility</a> view of the WHM plugin. A site can also be on Apache because of its PHP handler or an application.</p>
+<figure class="shot"><a href="assets/screenshots/cpanel-htaccess.png"><img src="assets/screenshots/cpanel-htaccess.png" width="1280" height="800" alt="cPanel .htaccess advisor marking two files as kept on Apache and two as handled automatically."></a><figcaption>Screenshot: .htaccess advisor, one result per file (example data).</figcaption></figure>
+<p>The advisor does not rewrite your rules. It can correct only two file problems, a byte order mark at the start and old CR line endings; it keeps a copy of the file and you can undo the change.</p>
+
+<h2>What should I check when a rule does not work?</h2>
+<ol>
+<li>Open <a href="cpanel.html#cp-v-sites">My sites</a> and see whether OpenLiteSpeed or Apache serves the domain.</li>
+<li>If OpenLiteSpeed serves it and you have just saved the file, allow the time described above.</li>
+<li>If Apache serves it, Apache applies your rules, so check the rule as you would on any Apache server.</li>
+<li>If OpenLiteSpeed serves it and the rule still behaves differently from Apache, <a href="https://github.com/2tdv/OLS-cPanel-WHM/issues">report it on GitHub</a> with the rule.</li>
+</ol>
+
+<h2>Where to go next</h2>
+<ul>
+<li><a href="install.html">Install OLS-cPanel-WHM</a>: prepare first and see which sites would stay on Apache before you switch.</li>
+<li><a href="faq.html#unusual-htaccess">FAQ: unusual .htaccess rules</a>.</li>
+<li><a href="results.html">OpenLiteSpeed vs Apache test results</a>.</li>
+</ul>
+<p>Source: the project's translator and product interface documentation (<a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/docs/product-interfaces.md">docs/product-interfaces.md</a>), release 1.0.1. Maintained by 2T Development. Last updated 1 January 2027.</p>
+</div></main>
+<footer class="site-footer"><div class="wrap">
+<ul>
+<li><a href="https://github.com/2tdv/OLS-cPanel-WHM">Source code</a></li>
+<li><a href="https://github.com/2tdv/OLS-cPanel-WHM/releases">Releases</a></li>
+<li><a href="https://github.com/2tdv/OLS-cPanel-WHM/issues">Issues</a></li>
+<li><a href="https://github.com/2tdv/OLS-cPanel-WHM/security/policy">Security policy</a></li>
+<li><a href="https://github.com/2tdv/OLS-cPanel-WHM/blob/main/LICENSE">GPLv3 license</a></li>
+<li><a href="llms.txt">llms.txt</a></li>
+</ul>
+<p>OLS-cPanel-WHM is free software under the GNU General Public License v3, maintained by 2T Development. OpenLiteSpeed is GPLv3 as well. Screenshots show the interface with example data.</p>
+<p class="notice">cPanel and WHM are registered trademarks of cPanel, L.L.C. OpenLiteSpeed and LiteSpeed are trademarks of LiteSpeed Technologies Inc. This project is independent and not affiliated with or endorsed by them.</p>
+</div></footer>
+<script src="assets/app.js" defer></script>
+</body>
+</html>
