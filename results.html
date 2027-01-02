@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/results.html#article", "headline": "OpenLiteSpeed vs Apache on cPanel: 25-Site Test Results", "description": "On a cPanel server with 25 sites, OpenLiteSpeed served pages 6.5 times faster than Apache, with 65% less CPU and no failed connections. See the full data.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/results.html", "dateModified": "2026-12-15", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "OpenLiteSpeed vs Apache on cPanel: 25-Site Test Results", "item": "https://2tdv.github.io/OLS-cPanel-WHM/results.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/results.html#article", "headline": "OpenLiteSpeed vs Apache on cPanel: 25-Site Test Results", "description": "On a cPanel server with 25 sites, OpenLiteSpeed served pages 6.5 times faster than Apache, with 65% less CPU and no failed connections. See the full data.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/results.html", "dateModified": "2027-01-02", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "OpenLiteSpeed vs Apache on cPanel: 25-Site Test Results", "item": "https://2tdv.github.io/OLS-cPanel-WHM/results.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -37,12 +37,12 @@
 <main id="content"><div class="narrow">
 
 <h1>OpenLiteSpeed vs Apache on cPanel: test results</h1>
-<p class="lead">Before each release goes out, it runs for days on a real cPanel server under realistic traffic. These are the numbers of the test of October and November 2026 (a seven-day run from 30 October to 6 November and a two-day confirmation run from 9 to 11 November), measured, not estimated.</p>
+<p class="lead">These are the results of nine days of realistic traffic on one cPanel server with 25 sites, including a full day on cPanel's own Apache for comparison. The test ran in October and November 2026 (a seven-day run from 30 October to 6 November and a two-day confirmation run from 9 to 11 November); the numbers are measured, not estimated.</p>
 
 <h2>The short answer</h2>
 <p>On a cPanel &amp; WHM server with 25 hosting accounts, OpenLiteSpeed (OLS-cPanel-WHM 0.2.13, tested on 10 November 2026) answered a typical page in 16 ms against 105 ms for cPanel's own Apache on 31 October 2026, which is 6.5 times faster. It used 65% less server CPU (18.1% against 52.1% on average), sent 67% less data and had no failed connections against 2,336 under Apache. Both days carried the same traffic of about 350,000 page views.</p>
 
-<p>The project tested its own product; OLS-cPanel-WHM is maintained by 2T Development. Last updated 15 December 2026.</p>
+<p>The project tested its own product; OLS-cPanel-WHM is maintained by 2T Development. Last updated 2 January 2027.</p>
 
 <h2>The test</h2>
 <ul>
@@ -50,7 +50,7 @@
 <li>25 hosting accounts with working sites: 12 WordPress (two WooCommerce shops, one with 600 posts, one in a subdirectory), 3 Joomla 6, 2 Drupal 11, 2 Laravel, 4 static sites, a PHP application with a long <code>.htaccess</code> and a site using server-side includes. Each CMS runs LiteSpeed's own cache plugin, and the WordPress sites use their account's object cache (Valkey, compatible with Redis), which OLS-cPanel-WHM sets up by itself.</li>
 <li>Traffic that behaves like browsers: HTTP/2, compression, every image, stylesheet, script and font of each page, a browser cache, the shop's cart calls, logged-in editors and customers, search engine crawlers and a small share of attacks. About 350,000 page views and 2 million requests a day at the same daily curve, with peaks. A real browser on a second server visited the sites over the internet as well.</li>
 <li>Changes all day long, as on a live server: account suspensions, PHP version switches, new domains and accounts, <code>.htaccess</code> edits, password changes and certificate renewals.</li>
-<li>The planned steps worked: install, a reboot, a return to Apache, a second install, an update check and a complete uninstall that left nothing behind.</li>
+<li>The planned steps worked: install, a reboot, a return to Apache, a second install, an update check and a complete uninstall (<a href="uninstall.html">what it removes and keeps</a>).</li>
 </ul>
 
 <h2>Performance results: OpenLiteSpeed vs Apache</h2>

@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://2tdv.github.io/OLS-cPanel-WHM/assets/screenshots/whm-overview.png">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#0b5394">
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html#article", "headline": "OpenLiteSpeed on cPanel: Safe Switch and Return to Apache", "description": "How OLS-cPanel-WHM keeps the switch to OpenLiteSpeed on cPanel safe: an approved plan, per-site checks, automatic return to Apache and account isolation.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html", "dateModified": "2026-12-16", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Safety", "item": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "TechArticle", "@id": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html#article", "headline": "OpenLiteSpeed on cPanel: Safe Switch and Return to Apache", "description": "How OLS-cPanel-WHM keeps the switch to OpenLiteSpeed on cPanel safe: an approved plan, per-site checks, automatic return to Apache and account isolation.", "inLanguage": "en", "mainEntityOfPage": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html", "dateModified": "2027-01-02", "author": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}, "publisher": {"@type": "Organization", "name": "2T Development", "url": "https://github.com/2tdv"}}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "OLS-cPanel-WHM", "item": "https://2tdv.github.io/OLS-cPanel-WHM/"}, {"@type": "ListItem", "position": 2, "name": "Safety", "item": "https://2tdv.github.io/OLS-cPanel-WHM/safety.html"}]}]}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -55,11 +55,11 @@
 </ul>
 
 <h2>Hybrid: Apache on standby behind OpenLiteSpeed</h2>
-<p>Some sites use <code>.htaccess</code> rules or PHP handlers that OpenLiteSpeed cannot reproduce exactly. In the default hybrid profile those sites stay on Apache, which runs in standby behind OpenLiteSpeed on ports 81 and 444, closed to the outside. Visitors still reach everything through OpenLiteSpeed. The product decides this itself, site by site, and the <a href="whm.html#whm-v-compat">Compatibility</a> view shows why.</p>
+<p>Some sites use <code>.htaccess</code> rules, PHP handlers or Application Manager applications (Ruby applications, for example) that OpenLiteSpeed cannot reproduce exactly. In the default hybrid profile those sites stay on Apache, which runs in standby behind OpenLiteSpeed on ports 81 and 444, closed to the outside. Visitors still reach everything through OpenLiteSpeed. The product decides this itself, site by site, and the <a href="whm.html#whm-v-compat">Compatibility</a> view shows why.</p>
 <p>The firewall that closes Apache's standby ports is restored at every boot, before Apache and OpenLiteSpeed start, and checked every 15 minutes (release 0.2.5). Updating repairs existing installations by itself.</p>
 
-<h2>Tested before each release</h2>
-<p>Before each release goes out, it runs for days on a real cPanel server under realistic traffic. In the October and November 2026 test the planned steps also worked: install, a reboot, a return to Apache, a second install, an update check and a complete uninstall. The numbers are on the <a href="results.html">test results</a> page; <a href="install.html">install</a> and <a href="uninstall.html">going back</a> describe the steps.</p>
+<h2>Tested on a cPanel server under realistic traffic</h2>
+<p>Release 1.0.0, the first stable release, followed soak tests since October 2026 on 25 sites. In the October and November 2026 test the planned steps worked: install, a reboot, a return to Apache, a second install, an update check and a complete uninstall. The numbers are on the <a href="results.html">test results</a> page; <a href="install.html">install</a> and <a href="uninstall.html">going back</a> describe the steps.</p>
 
 <h2>Account isolation</h2>
 <ul>
